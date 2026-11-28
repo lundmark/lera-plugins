@@ -61,6 +61,7 @@ function M.reset()
     skills = {},
 
     buildings = {}, refineries = {}, build_plans = {}, upgrade_tiers = {}, building_types = {},
+    building_help = {}, building_upgrade_quotes = {},
 
     builds = {}, pending_builds = {}, masterwork = {}, queues = {}, queue_total = 0, queue_cap = 0, ready = {},
     repeat_rules = {}, dismantler = {}, dismantler_slots = 0, dismantler_queued = 0,
@@ -106,13 +107,15 @@ local function apply_info(m)
   rec.bonus_logistics = num(b.logistics)
   rec.bonus_soul_cap = num(b.soul_cap)
   rec.bonus_soul_gain = num(b.soul_gain)
-  rec.upgrade_tiers = {}
+  rec.upgrade_tiers, rec.building_upgrade_quotes = {}, {}
   if type(m.upgrade_tiers) ~= "table" then return end
   for _, row in ipairs(m.upgrade_tiers) do
     if type(row) == "string" then
       local tier, cost, duration = row:match("^(%d+)|(%d+)|(%d+)$")
       if tier then
-        rec.upgrade_tiers[tonumber(tier)] = { cost = tonumber(cost), duration = tonumber(duration) }
+        tier, cost, duration = tonumber(tier), tonumber(cost), tonumber(duration)
+        rec.upgrade_tiers[tier] = { cost = cost, duration = duration }
+        rec.building_upgrade_quotes[tier] = { cost = cost, seconds = duration }
       end
     end
   end
@@ -274,6 +277,11 @@ local function apply_buildings(m)
   for _, row in ipairs(collect_rows(m, "building_types")) do
     local name, kind = tostring(row):match("^([^|]+)|(%a+)$")
     if name then rec.building_types[name] = kind end
+  end
+  rec.building_help = {}
+  for _, row in ipairs(collect_rows(m, "building_help")) do
+    local name, kind, description = tostring(row):match("^([^|]+)|([^|]*)|(.*)$")
+    if name then rec.building_help[name] = { kind = kind, description = description } end
   end
   rec.build_plans = {}
   for _, row in ipairs(collect_rows(m, "buildplans")) do
