@@ -16,6 +16,7 @@ local jobs_page = require("pages.jobs")
 local automation_page = require("pages.automation")
 local recipes_page = require("pages.recipes")
 local market_page = require("pages.market")
+local gear_pages = require("pages.gear")
 
 window.PAGES = {
   { key = "info",      label = "Overview",  mod = info_page },
@@ -26,6 +27,8 @@ window.PAGES = {
   { key = "jobs",      label = "Production", mod = jobs_page },
   { key = "automation", label = "Automation", mod = automation_page },
   { key = "recipes",   label = "Recipes",   mod = recipes_page },
+  { key = "enchant",   label = "Enchanting", mod = gear_pages.enchant },
+  { key = "masterwork", label = "Masterwork", mod = gear_pages.masterwork },
   { key = "market",    label = "Market",    mod = market_page },
 }
 
@@ -72,7 +75,11 @@ end
 
 function window.set_page(key)
   if not pages_by_key[key] then return false end
-  if key ~= current_key then countdown_pending = false end
+  if key ~= current_key then
+    countdown_pending = false
+    local open = pages_by_key[key].mod.open
+    if open then open() end
+  end
   current_key = key
   body_hits = {}
   hover_row = nil

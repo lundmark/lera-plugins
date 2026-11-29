@@ -304,6 +304,7 @@ local expected = {
   info = "120/200", inventory = "30/60", skills = "XP to next rank",
   buildings = "50%", refinery = "75%", jobs = "50%",
   automation = "Crafting Automation", recipes = "Ingredients", market = "High bid",
+  enchant = "Enchanting", masterwork = "Masterwork Queue",
 }
 for _, page in ipairs(window.PAGES) do
   local wide = table.concat(page.mod.lines(106), "\n")

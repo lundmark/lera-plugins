@@ -1,0 +1,76 @@
+package.path = "3scapes/crafting/?.lua;" .. package.path
+lera = { time = function() return 1000 end }
+local sent = {}
+mud = { send = function(command) sent[#sent + 1] = command end }
+
+local protocol = require("protocol")
+local state = require("state")
+local gear = require("pages.gear")
+local inventory = require("pages.inventory")
+protocol.on_apply(state.apply)
+
+local function action(page, label, occurrence)
+  local _, actions = page.lines(106)
+  for row = 1, 200 do
+    for _, button in ipairs(actions[row] or {}) do
+      -- The rendered button text names the action, including in table cells.
+      local lines = page.lines(106)
+      local text = lines[row]:gsub("\27%[[%d;]*m", "")
+      if text:sub(button.first + 1, button.last) == "[" .. label .. "]" then
+        occurrence = (occurrence or 1) - 1
+        if occurrence == 0 then return button.activate end
+      end
+    end
+  end
+end
+
+gear.masterwork.open()
+assert(sent[1] == "cgear gmcp")
+protocol.on_gmcp("Craft.Gear", { gear_1_1_3_i = {
+  { id = "#11", name = "Void Sword", kind = "weapon", slots = 2, used = 0, mw = 0 },
+  { id = "#12", name = "Void Sword", kind = "weapon", slots = 2, used = 1, mw = 1 },
+} })
+assert(state.get().gear == nil, "partial gear snapshot applied")
+protocol.on_gmcp("Craft.Gear", { gear_1_2_3_e = {
+  { id = "minor_flame", kind = "weapon", effect = "fire", tier = 1, rank = 1, cost = "1 ess" },
+} })
+protocol.on_gmcp("Craft.Gear", { gear_1_3_3_l = {} })
+
+action(gear.masterwork, "Select", 2)()
+assert(not action(gear.masterwork, "Confirm"))
+action(gear.masterwork, "Preview")()
+assert(sent[#sent] == "cmaster item #12")
+protocol.on_gmcp("Craft.Gearquote", {
+  request = "cmaster item #11", step = 1, cost = "stale quote", result = "MW 1",
+})
+assert(not action(gear.masterwork, "Confirm"))
+protocol.on_gmcp("Craft.Gearquote", {
+  request = "cmaster item #12", step = 2, cost = "7x Chaos Essence", result = "MW 2",
+})
+action(gear.masterwork, "Confirm")()
+assert(sent[#sent - 1] == "cmaster item #12 2 confirm")
+assert(not action(gear.masterwork, "Confirm"))
+
+action(gear.enchant, "Select", 2)()
+action(gear.enchant, "Select", 2)()
+action(gear.enchant, "Preview")()
+local request = "cenchant preview chaos minor_flame on #12"
+assert(sent[#sent] == request)
+protocol.on_gmcp("Craft.Gearquote", {
+  request = request, step = 2, used = 1, cost = "2x Chaos Essence, 1x T1 soul", result = "+2 fire",
+})
+action(gear.enchant, "Confirm")()
+assert(sent[#sent - 1] == "cenchant chaos minor_flame expect 1 2 on #12")
+
+action(gear.enchant, "Make rune")()
+action(gear.enchant, "Preview")()
+assert(sent[#sent] == "cenchant preview rune chaos minor_flame")
+
+state.get().materials = {
+  { name = "Void Crystal", qty = 4, category = "Refined", realm = "Chaos", grades = "2,0,2,0,0,0" },
+}
+local lines = inventory.lines(80)
+local text = table.concat(lines, "\n"):gsub("\27%[[%d;]*m", "")
+assert(text:match("Void Crystal%s+4%s+Refined[^\n]*\n%s+2x crude, 2x average"))
+assert(not text:find("Quality spread", 1, true))
+print("Crafting gear previews, exact item selection and material grade totals: PASS")
