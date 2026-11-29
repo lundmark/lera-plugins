@@ -25,6 +25,7 @@ local function open_popup()
   local wm = require("wm")
   wm.popup.open(window, {
     title = "Crafting",
+    draggable = true,
     width = pagelib.page_width() + 2, -- One border cell on each side.
     height = 0.65,
     on_close = function()
