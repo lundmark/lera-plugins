@@ -87,10 +87,24 @@ assert(not action(gear.enchant, "Preview"), "recipe learned in Chaos leaked into
 assert(action(gear.enchant, "Select", 1))
 
 state.get().materials = {
+  { name = "Abyss Gas", qty = 1, category = "Raw", realm = "Chaos", grades = "0,1,0,0,0,0" },
   { name = "Void Crystal", qty = 4, category = "Refined", realm = "Chaos", grades = "2,0,2,0,0,0" },
 }
-local lines = inventory.lines(80)
-local text = table.concat(lines, "\n"):gsub("\27%[[%d;]*m", "")
+local rendered = table.concat(inventory.lines(80), "\n")
+assert(rendered:find(C.bright_white .. "Abyss Gas", 1, true))
+assert(rendered:find(C.white .. "Void Crystal", 1, true), "a quality row consumed the next stripe")
+local text = rendered:gsub("\27%[[%d;]*m", "")
 assert(text:match("Void Crystal%s+4%s+Refined[^\n]*\n%s+2x crude, 2x average"))
 assert(not text:find("Quality spread", 1, true))
+
+local compact = {}
+pagelib.add_table(compact, 24, {
+  { title = "Item", w = "*" }, { title = "Rank", w = 8 }, { title = "State", w = 12 },
+}, {
+  { "First", 1, C.green .. "Ready" .. pagelib.RESET },
+  { "Second", 2, "Waiting" },
+})
+assert(compact[2]:find(C.bright_white .. "First", 1, true))
+assert(compact[4]:find(C.green .. "Ready", 1, true))
+assert(compact[5]:find(C.white .. "Second", 1, true))
 print("Crafting gear previews, exact item selection and material grade totals: PASS")

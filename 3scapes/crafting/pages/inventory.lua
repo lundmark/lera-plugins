@@ -24,13 +24,13 @@ local function add_grade_rows(rows, material, width)
     if count and count > 0 and grade then
       local entry = pagelib.fmt_num(count) .. "x " .. grade[2] .. grade[1] .. pagelib.RESET
       if detail ~= "" and pagelib.visible_width(detail .. ", " .. entry) > width then
-        rows[#rows + 1] = { "  " .. detail, "", "" }
+        rows[#rows + 1] = { "  " .. detail, "", "", continuation = true }
         detail = ""
       end
       detail = detail == "" and entry or (detail .. ", " .. entry)
     end
   end
-  if detail ~= "" then rows[#rows + 1] = { "  " .. detail, "", "" } end
+  if detail ~= "" then rows[#rows + 1] = { "  " .. detail, "", "", continuation = true } end
 end
 
 function M.lines(width)

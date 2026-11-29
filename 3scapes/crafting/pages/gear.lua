@@ -169,16 +169,11 @@ local function sorted_enchants(enchants)
   return sorted
 end
 
-local function enchant_row(recipe, known, index)
-  local color = index % 2 == 1 and C.bright_white or C.white
+local function enchant_row(recipe, known)
   local row = {
     pagelib.title(recipe.id:gsub("_", " ")), recipe.effect or "",
     "T" .. tostring(recipe.tier) .. " R" .. tostring(recipe.rank), recipe.cost or "",
   }
-  for column, text in ipairs(row) do
-    row[column] = color .. text .. pagelib.RESET
-  end
-
   if recipe.known == nil then
     row[5] = ""
   elseif known then
@@ -244,7 +239,7 @@ function M.enchant.lines(width)
           end
         end)
       end
-      rows[#rows + 1] = enchant_row(recipe, known, #rows + 1)
+      rows[#rows + 1] = enchant_row(recipe, known)
       if known then
         buttons[#rows] = { { label = key == sel.recipe and "Selected" or "Select",
           activate = function() sel.recipe, sel.request = key, nil end } }
