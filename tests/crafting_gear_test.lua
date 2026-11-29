@@ -32,7 +32,9 @@ protocol.on_gmcp("Craft.Gear", { gear_1_1_3_i = {
 } })
 assert(state.get().gear == nil, "partial gear snapshot applied")
 protocol.on_gmcp("Craft.Gear", { gear_1_2_3_e = {
-  { id = "minor_flame", kind = "weapon", effect = "fire", tier = 1, rank = 1, cost = "1 ess" },
+  { id = "grand_shock", kind = "weapon", effect = "shock", tier = 5, rank = 94, cost = "1 prime", known = 0 },
+  { id = "minor_flame", kind = "weapon", effect = "fire", tier = 2, rank = 21, cost = "2 ess", known = 1 },
+  { id = "minor_keen", kind = "weapon", effect = "edged", tier = 1, rank = 1, cost = "1 ess", known = 2 },
 } })
 protocol.on_gmcp("Craft.Gear", { gear_1_3_3_l = {} })
 
@@ -52,6 +54,13 @@ assert(sent[#sent - 1] == "cmaster item #12 2 confirm")
 assert(not action(gear.masterwork, "Confirm"))
 
 action(gear.enchant, "Select", 2)()
+local enchant_text = table.concat(gear.enchant.lines(106), "\n")
+local keen = assert(enchant_text:find("Minor Keen", 1, true))
+local flame = assert(enchant_text:find("Minor Flame", 1, true))
+local grand = assert(enchant_text:find("Grand Shock", 1, true))
+assert(keen < flame and flame < grand)
+assert(enchant_text:match("Minor Keen[^\n]+Runa"))
+assert(enchant_text:match("Grand Shock[^\n]+Scroll needed"))
 action(gear.enchant, "Select", 2)()
 action(gear.enchant, "Preview")()
 local request = "cenchant preview chaos minor_flame on #12"
@@ -65,6 +74,9 @@ assert(sent[#sent - 1] == "cenchant chaos minor_flame expect 1 2 on #12")
 action(gear.enchant, "Make rune")()
 action(gear.enchant, "Preview")()
 assert(sent[#sent] == "cenchant preview rune chaos minor_flame")
+action(gear.enchant, "Fantasy")()
+assert(not action(gear.enchant, "Preview"), "recipe learned in Chaos leaked into Fantasy")
+assert(action(gear.enchant, "Select", 1))
 
 state.get().materials = {
   { name = "Void Crystal", qty = 4, category = "Refined", realm = "Chaos", grades = "2,0,2,0,0,0" },
