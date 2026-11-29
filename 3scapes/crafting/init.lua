@@ -23,6 +23,7 @@ local function open_popup()
   local wm = require("wm")
   wm.popup.open(window, {
     title = "Crafting",
+    draggable = true,
     width = 0.7,
     height = 0.65,
     on_close = function()
