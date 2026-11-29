@@ -1,6 +1,7 @@
 local pagelib = require("pagelib")
 local recipe_inputs = require("recipe_inputs")
 
+local C = pagelib.C
 local M = {}
 
 function M.is_recipe(recipe)
@@ -66,13 +67,13 @@ local function repeat_options(items, s, recipe, building, command)
 end
 
 function M.eligibility(recipe, tier, required, skill)
-  if not tier or tier < 1 then return "Build station" end
-  if not required then return "Waiting for catalogue" end
-  if tier < required then return "Needs T" .. required end
-  if skill and skill.unlocked == 0 then return "Skill locked" end
+  if not tier or tier < 1 then return "Build station", C.bright_red end
+  if not required then return "Waiting for catalogue", C.yellow end
+  if tier < required then return "Needs T" .. required, C.bright_red end
+  if skill and skill.unlocked == 0 then return "Skill locked", C.bright_red end
   if (recipe.rank or 0) > 0 then
-    if not skill then return "Waiting for skill" end
-    if (skill.rank or 0) < recipe.rank then return "Needs R" .. recipe.rank end
+    if not skill then return "Waiting for skill", C.yellow end
+    if (skill.rank or 0) < recipe.rank then return "Needs R" .. recipe.rank, C.bright_red end
   end
 end
 
@@ -128,9 +129,9 @@ end
 
 function M.actions(s, recipe, queue, tier, required, stock)
   if not M.is_recipe(recipe) then return { hover = M.recipe_hover(recipe, stock) }, "" end
-  local note = M.eligibility(recipe, tier, required, s.skills[recipe.skill])
+  local note, color = M.eligibility(recipe, tier, required, s.skills[recipe.skill])
   local buttons = { hover = M.recipe_hover(recipe, stock, note) }
-  if note then return buttons, note end
+  if note then return buttons, color .. note .. pagelib.RESET end
 
   local building = pagelib.command_arg(recipe.building)
   local name = pagelib.command_arg(recipe.name)
@@ -169,7 +170,7 @@ function M.actions(s, recipe, queue, tier, required, stock)
       end,
     }
   end
-  return buttons, room <= 0 and "Queue full" or ""
+  return buttons, room <= 0 and (C.yellow .. "Queue full" .. pagelib.RESET) or ""
 end
 
 return M

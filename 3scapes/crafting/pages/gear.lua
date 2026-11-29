@@ -184,7 +184,7 @@ local function enchant_row(recipe, known)
   elseif tonumber(recipe.rank) == 1 then
     row[5] = C.bright_cyan .. "Runa" .. pagelib.RESET
   else
-    row[5] = C.yellow .. "Scroll needed" .. pagelib.RESET
+    row[5] = C.bright_red .. "Scroll needed" .. pagelib.RESET
   end
   return row
 end

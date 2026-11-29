@@ -132,7 +132,7 @@ function M.lines(width)
   end
 
   if #known > 0 then
-    lines[#lines + 1] = pagelib.header(width, "Known Recipes (" .. #known .. ")")
+    lines[#lines + 1] = pagelib.header(width, "Known Recipes (" .. #known .. ")", C.bright_green)
     render_list(lines, width, known, s.building_types, actions, function(entry)
       local recipe = entry.recipe
       local building = recipe.building
@@ -142,7 +142,7 @@ function M.lines(width)
     end)
   end
   if #catalogue > 0 then
-    lines[#lines + 1] = pagelib.header(width, "Production Catalogue (Unlearned)")
+    lines[#lines + 1] = pagelib.header(width, "Production Catalogue (Unlearned)", C.bright_red)
     render_list(lines, width, catalogue, s.building_types)
   end
   if #known == 0 and #catalogue == 0 then

@@ -15,8 +15,8 @@ local STATUS = {
   [-3] = { "Needs tokens", C.yellow },
   [-4] = { "Needs tokens", C.yellow },
 }
-local LOCKED = { "Locked", C.dim }
-local UNKNOWN = { "Unknown", C.dim }
+local LOCKED = { "Locked", C.bright_red }
+local UNKNOWN = { "Unknown", C.bright_red }
 
 local function trainable(skill)
   return skill.unlocked == 1 and skill.can_train == 1
@@ -210,7 +210,7 @@ function M.lines(width)
   for _, realm in ipairs(REALMS) do
     section(groups[realm], realm .. " Skills", pagelib.REALM_COLOR[realm] or C.yellow)
   end
-  if show_locked then section(locked, "Locked Skills", C.dim) end
+  if show_locked then section(locked, "Locked Skills", C.bright_red) end
   if #lines == 1 and #locked > 0 then
     lines[#lines + 1] = pagelib.trunc("No unlocked skills.", width)
   end

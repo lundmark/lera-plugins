@@ -136,7 +136,7 @@ function M.lines(width)
 
     if not legacy and bldg_tier < 1 then
       add(pagelib.header(width, name))
-      add(pagelib.trunc("  " .. C.dim .. "not built" .. pagelib.RESET, width))
+      add(pagelib.trunc("  " .. C.bright_red .. "not built" .. pagelib.RESET, width))
       actions[#lines] = { hover = "Build " .. name .. " in the Buildings tab to allocate its output." }
     else
       local suffix = legacy and ""
@@ -174,14 +174,15 @@ function M.lines(width)
         local pct = r.percent or 0
         local color = stage_color(locked, pct)
         local know_rank = skill_id == "" or (rank and r.min_rank)
-        local status = tier_locked and "locked" or rank_locked and ("Needs R" .. r.min_rank)
-          or (not legacy and not know_rank and "Syncing")
-          or (pct > 0 and "allocated" or "available")
+        local status = tier_locked and (C.bright_red .. "locked")
+          or rank_locked and (C.bright_red .. "Needs R" .. r.min_rank)
+          or (not legacy and not know_rank and (C.yellow .. "Syncing"))
+          or (C.bright_green .. (pct > 0 and "allocated" or "available"))
         trows[#trows + 1] = {
           "T" .. stage,
           color .. pagelib.title(r.material or "") .. pagelib.RESET,
           r.min_rank and ("R" .. r.min_rank) or "",
-          status,
+          status .. pagelib.RESET,
           tier_locked and "-" or (pagelib.bar(14, pct, 100, color) .. " " .. pct .. "%"),
         }
         if not legacy and max_tier and stage >= 1 and not locked and know_rank then
