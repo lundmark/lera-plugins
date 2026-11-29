@@ -312,13 +312,15 @@ local recipes = require("pages.recipes")
 local function check_recipe_order()
   recipes.search("")
   state.apply("Buildings", { bldgs = { "Grand Forge|2" } })
+  state.apply("Jobs", { queue_cap = 5, automation = { { enabled = 1 } } })
+  state.apply("Skills", { skills_0 = { woodwork = { rank = 20, unlocked = 1 } } })
   state.apply("Recipes", {
     known_chaos = {
       { building = "Bone Forge", name = "Chaos Blade", id = "prod-chaos", rank = 10 },
     },
     known_fantasy = {
-      { building = "Grand Forge", name = "Alpha High", id = "prod-alpha", rank = 20 },
-      { building = "Grand Forge", name = "Zulu Low", id = "prod-zulu", rank = 2 },
+      { building = "Grand Forge", name = "Alpha High", id = "prod-alpha", rank = 20, skill = "woodwork" },
+      { building = "Grand Forge", name = "Zulu Low", id = "prod-zulu", rank = 2, skill = "woodwork" },
     },
     catalogue_chaos = {
       { building = "Bone Forge", name = "Alpha Unknown", rank = 24, tier = 2 },
@@ -346,6 +348,15 @@ local function check_recipe_order()
   local jobs = table.concat(require("pages.jobs").lines(106), "\n")
   assert(jobs:find("Zulu Low", 1, true) < jobs:find("Alpha High", 1, true))
   assert(not jobs:find("Zulu Unknown", 1, true))
+  local C = pagelib.C
+  for _, page in ipairs({ catalogue, jobs }) do
+    local row = assert(page:match("[^\n]*Zulu Low[^\n]*"))
+    assert(row:find(C.bright_white .. "Zulu Low", 1, true), "actionable name overrides the stripe")
+    assert(row:find(C.bright_green .. "[Queue 1]", 1, true))
+    assert(row:find(C.bright_cyan .. "[More]", 1, true))
+    assert(row:find(C.yellow .. "[Repeat]", 1, true), "controls should fit on the recipe row")
+  end
+  assert(jobs:find(C.gray .. "Alpha High", 1, true))
 end
 
 window.set_page("recipes")

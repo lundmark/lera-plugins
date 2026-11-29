@@ -91,14 +91,15 @@ function M.actions(s, recipe, queue, tier, required)
   local single = room > 0 and (command .. " 1") or nil
   local auto = "cmake auto repeat " .. args
   if room > 0 then
-    buttons[#buttons + 1] = { label = "Queue 1", command = single, allow_repeat = true }
+    buttons[#buttons + 1] = { label = "Queue 1", color = pagelib.C.bright_green,
+      command = single, allow_repeat = true }
   end
   if room > 1 then
     buttons[#buttons + 1] = { label = "More",
       menu = function() return batch_menu(command, recipe, room) end }
   end
   if s.automation then
-    buttons[#buttons + 1] = { label = "Repeat", menu = function()
+    buttons[#buttons + 1] = { label = "Repeat", color = pagelib.C.yellow, menu = function()
       local items = {}
       repeat_options(items, s, recipe, building, auto)
       return { title = recipe.name, items = items }
