@@ -65,8 +65,8 @@ local function realm_buildings(s, realm, tiers, queues)
   return names, buildings
 end
 
-local function draw_attention(lines, actions, width, s, queues, realms)
-  local rows, buttons, idle = {}, {}, {}
+local function draw_attention(lines, actions, width, s)
+  local rows, buttons = {}, {}
   for _, q in ipairs(s.queues) do
     if q.stalled == 1 then
       local missing = q.shortfall and q.shortfall ~= "" and q.shortfall or "materials"
@@ -75,11 +75,7 @@ local function draw_attention(lines, actions, width, s, queues, realms)
         { label = "Refinery", page = "refinery" } }
     end
   end
-  for _, realm in ipairs(REALMS) do
-    for _, name in ipairs(realms[realm].names) do
-      if not queues[name] then idle[#idle + 1] = name end
-    end
-  end
+  local idle = production.empty_stations(s)
   if #rows == 0 and #idle == 0 then return end
   local function add(line) lines[#lines + 1] = line end
   add(pagelib.header(width, "Needs Attention"))
@@ -90,8 +86,10 @@ local function draw_attention(lines, actions, width, s, queues, realms)
     }, rows, actions, buttons)
   end
   if #idle > 0 then
-    add(pagelib.header(width, "Idle Buildings (" .. #idle .. ")", C.dim))
-    for _, name in ipairs(idle) do add(pagelib.trunc("  " .. name, width)) end
+    add(pagelib.header(width, "Idle Buildings (" .. #idle .. ")"))
+    pagelib.add_table(lines, width, {
+      { title = "Nothing queued", w = 23 }, { title = "Repeat status", w = "*" },
+    }, idle)
   end
   add("")
 end
@@ -125,7 +123,7 @@ function M.lines(width)
     local names, buildings = realm_buildings(s, realm, tiers, queues)
     realms[realm] = { names = names, buildings = buildings }
   end
-  draw_attention(lines, actions, width, s, queues, realms)
+  draw_attention(lines, actions, width, s)
 
   if #s.builds > 0 then
     local sorted = {}

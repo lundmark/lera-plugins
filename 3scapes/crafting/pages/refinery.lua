@@ -18,7 +18,36 @@ local pagelib = require("pagelib")
 local state = require("state")
 
 local C = pagelib.C
+local RESET = pagelib.RESET
 local M = {}
+
+local function draw_activity(lines, width, job, paused_at)
+  if not job then return end
+  local due = tonumber(job.due) or 0
+  local clock = paused_at > 0 and paused_at or nil
+  local reason = job.reason or ""
+  local material = job.material or "unit"
+  local text
+  if due > 0 then
+    if reason ~= "" then
+      text = C.yellow .. "Waiting to deliver " .. material .. RESET
+    elseif due <= (clock or lera.time()) then
+      text = C.bright_green .. "Ready to deliver " .. material .. RESET
+    else
+      local label = clock and "Paused: " or "Working on "
+      text = C.bright_cyan .. label .. material .. RESET .. "  "
+        .. pagelib.job_time(due, tonumber(job.duration), clock)
+    end
+  elseif reason == "" then
+    text = clock and "Paused while idle" or "Idle: waiting to start"
+  else
+    text = C.yellow .. "Idle" .. RESET
+  end
+  lines[#lines + 1] = pagelib.trunc("  " .. text, width)
+  if reason ~= "" then
+    lines[#lines + 1] = pagelib.trunc("    " .. reason, width)
+  end
+end
 
 local function stage_color(locked, pct)
   if locked then return C.dim end
@@ -72,6 +101,7 @@ function M.lines(width)
       local suffix = legacy and ""
         or string.format("  T%d  stages 1-%d", bldg_tier, max_tier or 0)
       add(pagelib.header(width, name .. suffix))
+      draw_activity(lines, width, s.refining and s.refining[name], s.refining_clock)
 
       -- Total allocated, so an under- or over-committed refinery is obvious
       -- without adding the column up by eye.

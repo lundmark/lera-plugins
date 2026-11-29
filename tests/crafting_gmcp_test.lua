@@ -98,7 +98,8 @@ state.apply("Skills", { skills_0 = {
   gemcraft = { unlocked = 1, can_train = -3, train_realm = "Fantasy", rank = 1,
     into = 50, to_next = 0, xp_rank = 2 },
   reaving = { unlocked = 1, can_train = 0, train_realm = "any", rank = 3,
-    into = 45, to_next = 105, xp_rank = 3 },
+    into = 45, to_next = 105, xp_rank = 3,
+    train_cost = 80, train_have = 100, train_tier = 2, train_abbr = "any" },
   bladesmithing = { unlocked = 0, can_train = -2, train_realm = "Fantasy" },
 } })
 state.apply("Buildings", { bldgs = { "Grand Forge|2" } })
@@ -140,6 +141,7 @@ for _, width in ipairs({ 48, 106 }) do
   assert(text:find(pagelib.C.bright_white .. "Alchemy", 1, true))
   assert(text:find(pagelib.C.gray .. "Gemcraft", 1, true))
   assert(text:find(pagelib.C.yellow .. "Needs tokens", 1, true))
+  assert(text:find("80/100 T2 any", 1, true))
 end
 assert(drawn[reaving_y]:find("[", 1, true) == drawn[train_y]:find("[", 1, true),
   "skill XP bars are not in the same column")
@@ -488,3 +490,48 @@ render()
 assert(visible("Unbuilt Buildings") and click(button("Soul Well")), "empty account could not build")
 print("Unbuilt building catalogue and construction actions: PASS")
 check_recipe_order()
+
+state.reset()
+protocol.reset_connection()
+state.apply("Buildings", {
+  bldgs = { "Bone Forge|1", "Flesh Atelier|1", "Grand Forge|1", "Fleshworks|1", "Rift Foundry|1" },
+  refineries = { "Fleshworks|1|Flesh Pulp|0|1|2|1", "Rift Foundry|1|Void Iron|100|1|2|1" },
+})
+assert(protocol.on_gmcp("Craft.Refining", { refining_1_1_2_s = {
+  { building = "Fleshworks", material = "Flesh Pulp", due = 1120, duration = 240 },
+  { building = "Rift Foundry", reason = "no T1 soul fuel" },
+} }))
+assert(not state.get().refining, "partial refining frame published")
+assert(protocol.on_gmcp("Craft.Refining", { refining_1_2_2_l = { 1000 } }))
+lera.time = function() return 1060 end
+local refinery = require("pages.refinery")
+local activity = table.concat(refinery.lines(106), "\n")
+assert(activity:find("Paused: Flesh Pulp", 1, true) and activity:find("50%  2m 0s", 1, true))
+assert(activity:find("no T1 soul fuel", 1, true))
+assert(protocol.on_gmcp("Craft.Refining", { full = 1, clock = 0, stations = {
+  { building = "Fleshworks", material = "Bone Lattice", due = 1120 },
+  { building = "Rift Foundry", material = "Void Iron", due = 1000,
+    reason = "completed unit is waiting for stockpile space" },
+} }))
+activity = table.concat(refinery.lines(106), "\n")
+assert(activity:find("Working on Bone Lattice", 1, true) and activity:find("(1m 0s)", 1, true))
+assert(activity:find("Waiting to deliver Void Iron", 1, true))
+
+state.apply("Recipes", { catalogue_chaos = {
+  { building = "Bone Forge", name = "Bone Sword", production = 1 },
+  { building = "Flesh Atelier", name = "Flesh Vest", production = 1 },
+}, catalogue_fantasy = {
+  { building = "Grand Forge", name = "Mana Axe", production = 1 },
+} })
+state.apply("Jobs", {
+  queues = { { building = "Bone Forge", depth = 0 },
+    { building = "Grand Forge", current_id = "axe", depth = 0 } },
+  automation = { { enabled = 1 },
+    { building = "Flesh Atelier", realm = "Chaos", recipe = "Flesh Vest", status = "Needs 2 Flesh Pulp" } },
+})
+local idle = require("production").empty_stations(state.get())
+assert(#idle == 2 and idle[1][1] == "Bone Forge" and idle[1][2] == "No repeat recipe"
+  and idle[2][1] == "Flesh Atelier" and idle[2][2] == "Needs 2 Flesh Pulp")
+local automation = table.concat(require("pages.automation").lines(106), "\n")
+assert(automation:find("Nothing Queued (2)", 1, true))
+print("Refinery countdowns and empty production queues: PASS")

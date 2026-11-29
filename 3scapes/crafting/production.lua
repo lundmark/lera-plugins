@@ -9,6 +9,45 @@ function M.is_recipe(recipe)
   return id:match("^prod%-") or id:match("^starter%-")
 end
 
+-- Idle stations have neither a running item nor pending manual work.
+function M.empty_stations(s)
+  if not s.jobs_received then return {} end
+  local producers, busy, repeats = {}, {}, {}
+  for name, kind in pairs(s.building_types or {}) do
+    if kind == "producer" then producers[name] = true end
+  end
+  for _, entries in pairs(s.recipes_catalogue) do
+    for _, recipe in ipairs(entries) do
+      if recipe.building and recipe.production == 1 then producers[recipe.building] = true end
+    end
+  end
+  for _, entries in pairs(s.recipes_known) do
+    for _, recipe in ipairs(entries) do
+      if recipe.building and M.is_recipe(recipe) then producers[recipe.building] = true end
+    end
+  end
+  for _, queue in ipairs(s.queues) do
+    if queue.building then
+      producers[queue.building] = true
+      busy[queue.building] = (queue.depth or 0) > 0 or (queue.current_id or "") ~= ""
+        or (queue.current_due or 0) > 0 or (queue.current_name or "") ~= ""
+    end
+  end
+  for _, rule in ipairs(s.repeat_rules) do
+    producers[rule.building] = true
+    repeats[rule.building] = rule.status or "Repeat recipe saved"
+  end
+  local rows = {}
+  for _, building in ipairs(s.buildings) do
+    local name = building.name
+    if (building.tier or 0) > 0 and producers[name] and not busy[name] then
+      rows[#rows + 1] = { name, repeats[name] or "No repeat recipe" }
+    end
+  end
+  table.sort(rows, function(a, b) return a[1] < b[1] end)
+  return rows
+end
+
 local function free_slots(s, queue)
   local room = s.queue_cap > 0 and s.queue_cap - s.queue_total or 1
   local cap = queue and (queue.cap or 0) > 0 and queue.cap or 5
