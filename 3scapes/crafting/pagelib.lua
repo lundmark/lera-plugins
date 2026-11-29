@@ -68,6 +68,16 @@ function pagelib.zebra(i)
   return (i % 2 == 0) and pagelib.C.bright_white or pagelib.C.white
 end
 
+function pagelib.recipe_rank_less(a, b)
+  local ar, br = tonumber(a.rank) or math.huge, tonumber(b.rank) or math.huge
+  if ar ~= br then return ar < br end
+  local at, bt = tonumber(a.tier) or math.huge, tonumber(b.tier) or math.huge
+  if at ~= bt then return at < bt end
+  local an, bn = a.name or a.id or "", b.name or b.id or ""
+  if an ~= bn then return an < bn end
+  return (a.id or "") < (b.id or "")
+end
+
 local function table_cell(value, color)
   local text = tostring(value or "")
   if not color or text == "" or text:find("\27", 1, true) then return text end

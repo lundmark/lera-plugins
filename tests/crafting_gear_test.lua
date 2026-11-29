@@ -59,12 +59,12 @@ local enchant_text = table.concat(gear.enchant.lines(106), "\n")
 local keen = assert(enchant_text:find("Minor Keen", 1, true))
 local flame = assert(enchant_text:find("Minor Flame", 1, true))
 local grand = assert(enchant_text:find("Grand Shock", 1, true))
-assert(keen < flame and flame < grand)
+assert(flame < keen and keen < grand, "known enchantments should precede unknown ones")
 assert(enchant_text:match("Minor Keen[^\n]+Runa"))
 assert(enchant_text:match("Grand Shock[^\n]+Scroll needed"))
 local C = pagelib.C
-assert(enchant_text:find(C.bright_white .. "Minor Keen", 1, true))
-assert(enchant_text:find(C.white .. "Minor Flame", 1, true))
+assert(enchant_text:find(C.bright_white .. "Minor Flame", 1, true))
+assert(enchant_text:find(C.white .. "Minor Keen", 1, true))
 assert(enchant_text:find(C.bright_white .. "Grand Shock", 1, true))
 assert(enchant_text:find(C.bright_cyan .. "Runa", 1, true))
 assert(enchant_text:find(C.bright_green .. "Known", 1, true))
@@ -85,6 +85,9 @@ assert(sent[#sent] == "cenchant preview rune chaos minor_flame")
 action(gear.enchant, "Fantasy")()
 assert(not action(gear.enchant, "Preview"), "recipe learned in Chaos leaked into Fantasy")
 assert(action(gear.enchant, "Select", 1))
+enchant_text = table.concat(gear.enchant.lines(106), "\n")
+assert(enchant_text:find("Minor Keen", 1, true) < enchant_text:find("Minor Flame", 1, true),
+  "enchantments should be ordered by learned status for the selected realm")
 
 state.get().materials = {
   { name = "Abyss Gas", qty = 1, category = "Raw", realm = "Chaos", grades = "0,1,0,0,0,0" },

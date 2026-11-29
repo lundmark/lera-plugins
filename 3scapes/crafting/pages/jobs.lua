@@ -58,7 +58,9 @@ local function realm_buildings(s, realm, tiers, queues)
   for name, group in pairs(buildings) do
     -- Owned refinery catalogue entries are not typed production jobs.
     if queues[name] or group.is_production then names[#names + 1] = name end
-    table.sort(group.recipes, function(a, b) return a.recipe.name < b.recipe.name end)
+    table.sort(group.recipes, function(a, b)
+      return pagelib.recipe_rank_less(a.recipe, b.recipe)
+    end)
   end
   table.sort(names)
   return names, buildings

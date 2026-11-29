@@ -1,4 +1,4 @@
--- Known recipes and the full production catalogue, grouped by realm and station.
+-- Known recipes and unlearned production recipes, in required rank order.
 local pagelib = require("pagelib")
 local production = require("production")
 local recipe_inputs = require("recipe_inputs")
@@ -34,54 +34,38 @@ local function duration(seconds)
   return seconds .. "s"
 end
 
-local function building_groups(records)
-  local groups, names = {}, {}
-  for _, record in ipairs(records) do
-    local name = record.building
-    if not name or name == "" or name == "?" then name = "Other" end
-    if not groups[name] then
-      names[#names + 1] = name
-      groups[name] = {}
-    end
-    local group = groups[name]
-    group[#group + 1] = record
-  end
-  table.sort(names)
-  return names, groups
-end
-
 local function render_list(lines, width, records, types, actions, recipe_actions)
-  local names, groups = building_groups(records)
   local spec = recipe_actions and {
     { title = "Recipe", w = "*" }, { title = "Rank", w = 5 },
-    { title = "Base time", w = 10 }, { title = "Ingredients", w = 23 },
-    { title = "Action / Status", w = 27 },
+    { title = "Station", w = 20 }, { title = "Base time", w = 9 },
+    { title = "Ingredients", w = 18 }, { title = "Action / Status", w = 22 },
   } or {
-    { title = "Recipe", w = "*" }, { title = "Tier", w = 9 }, { title = "Rank", w = 9 },
+    { title = "Recipe", w = "*" }, { title = "Rank", w = 5 },
+    { title = "Station", w = 34 }, { title = "Tier", w = 5 },
   }
-
-  for _, name in ipairs(names) do
-    local group = groups[name]
-    table.sort(group, function(a, b) return (a.name or a.id or "") < (b.name or b.id or "") end)
-    lines[#lines + 1] = pagelib.header(width, pagelib.building_label(name, types), C.bright_cyan)
-    local rows, buttons = {}, {}
-    for _, r in ipairs(group) do
-      local recipe_name = r.name or r.id or "?"
-      if recipe_actions then
-        local materials = r.materials and r.materials ~= "" and r.materials or "-"
-        local row_buttons, status = recipe_actions(r)
-        if row_buttons and row_buttons.primary then
-          recipe_name = C.bright_cyan .. recipe_name .. pagelib.RESET
-        end
-        rows[#rows + 1] = { recipe_name, r.rank or "-", duration(r.time), materials, status }
-        buttons[#rows] = row_buttons
-      else
-        rows[#rows + 1] = { recipe_name, r.tier or "-", r.rank or "-" }
+  table.sort(records, function(a, b) return pagelib.recipe_rank_less(a.recipe, b.recipe) end)
+  local rows, buttons = {}, {}
+  for _, entry in ipairs(records) do
+    local recipe = entry.recipe
+    local name = recipe.name or recipe.id or "?"
+    local station = recipe.building or "?"
+    if station == "" or station == "?" then station = "Other" end
+    station = pagelib.REALM_COLOR[entry.realm] .. pagelib.building_label(station, types) .. pagelib.RESET
+    local rank = recipe.rank or "-"
+    if recipe_actions then
+      local materials = recipe.materials and recipe.materials ~= "" and recipe.materials or "-"
+      local row_buttons, status = recipe_actions(entry)
+      if row_buttons and row_buttons.primary then
+        name = C.bright_cyan .. name .. pagelib.RESET
       end
+      rows[#rows + 1] = { name, rank, station, duration(recipe.time), materials, status }
+      buttons[#rows] = row_buttons
+    else
+      rows[#rows + 1] = { name, rank, station, recipe.tier or "-" }
     end
-    pagelib.add_table(lines, width, spec, rows, actions, recipe_actions and buttons)
-    lines[#lines + 1] = ""
   end
+  pagelib.add_table(lines, width, spec, rows, actions, recipe_actions and buttons)
+  lines[#lines + 1] = ""
 end
 
 function M.lines(width)
@@ -116,13 +100,15 @@ function M.lines(width)
     .. pagelib.RESET, width)
   lines[#lines + 1] = ""
 
-  local owned, queues, visible = {}, {}, 0
+  local owned, queues = {}, {}
   for _, building in ipairs(s.buildings) do owned[building.name] = building.tier end
   for _, queue in ipairs(s.queues) do if queue.building then queues[queue.building] = queue end end
   local stock = recipe_inputs.stock(s.materials)
+  local known, catalogue, tiers_by_realm = {}, {}, {}
   for _, realm in ipairs(REALMS) do
     local key = realm:lower()
-    local known, tiers = {}, {}
+    local learned_names, tiers = {}, {}
+    tiers_by_realm[realm] = tiers
     for _, entry in ipairs(s.recipes_catalogue[key] or {}) do
       if entry.building and entry.name then
         tiers[entry.building] = tiers[entry.building] or {}
@@ -130,41 +116,39 @@ function M.lines(width)
       end
     end
     for _, recipe in ipairs(s.recipes_known[key] or {}) do
+      if recipe.building and recipe.name then
+        learned_names[recipe.building] = learned_names[recipe.building] or {}
+        learned_names[recipe.building][recipe.name] = true
+      end
       if matches(recipe) and (not craftable_only or can_make(recipe, tiers, owned, s.skills, stock)) then
-        known[#known + 1] = recipe
+        known[#known + 1] = { recipe = recipe, realm = realm }
       end
     end
-    if #known > 0 then
-      visible = visible + #known
-      lines[#lines + 1] = pagelib.header(width, realm .. " Known Recipes (" .. #known .. ")",
-        pagelib.REALM_COLOR[realm])
-      render_list(lines, width, known, s.building_types, actions, function(recipe)
-        local building = recipe.building
-        local required = tiers[building] and tiers[building][recipe.name]
-        return production.actions(s, recipe, queues[building], owned[building], required, stock)
-      end)
+    if not craftable_only then
+      for _, recipe in ipairs(s.recipes_catalogue[key] or {}) do
+        local station = learned_names[recipe.building]
+        if (not station or not station[recipe.name]) and matches(recipe) then
+          catalogue[#catalogue + 1] = { recipe = recipe, realm = realm }
+        end
+      end
     end
   end
 
-  if not craftable_only then
-    local showed_catalogue = false
-    for _, realm in ipairs(REALMS) do
-      local catalogue = {}
-      for _, recipe in ipairs(s.recipes_catalogue[realm:lower()] or {}) do
-        if matches(recipe) then catalogue[#catalogue + 1] = recipe end
-      end
-      if #catalogue > 0 then
-        if not showed_catalogue then
-          lines[#lines + 1] = pagelib.header(width, "Production Catalogue")
-          showed_catalogue = true
-        end
-        visible = visible + #catalogue
-        lines[#lines + 1] = pagelib.header(width, realm, pagelib.REALM_COLOR[realm])
-        render_list(lines, width, catalogue, s.building_types)
-      end
-    end
+  if #known > 0 then
+    lines[#lines + 1] = pagelib.header(width, "Known Recipes (" .. #known .. ")")
+    render_list(lines, width, known, s.building_types, actions, function(entry)
+      local recipe = entry.recipe
+      local building = recipe.building
+      local tiers = tiers_by_realm[entry.realm]
+      local required = tiers[building] and tiers[building][recipe.name]
+      return production.actions(s, recipe, queues[building], owned[building], required, stock)
+    end)
   end
-  if visible == 0 then
+  if #catalogue > 0 then
+    lines[#lines + 1] = pagelib.header(width, "Production Catalogue (Unlearned)")
+    render_list(lines, width, catalogue, s.building_types)
+  end
+  if #known == 0 and #catalogue == 0 then
     lines[#lines + 1] = query ~= "" and "No matching recipes."
       or (craftable_only and "No production recipes can start with current stock." or "Waiting for recipes.")
   end
