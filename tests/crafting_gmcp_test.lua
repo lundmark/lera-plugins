@@ -309,6 +309,45 @@ for _, page in ipairs(window.PAGES) do
   end
 end
 local recipes = require("pages.recipes")
+local function check_recipe_order()
+  recipes.search("")
+  state.apply("Buildings", { bldgs = { "Grand Forge|2" } })
+  state.apply("Recipes", {
+    known_chaos = {
+      { building = "Bone Forge", name = "Chaos Blade", id = "prod-chaos", rank = 10 },
+    },
+    known_fantasy = {
+      { building = "Grand Forge", name = "Alpha High", id = "prod-alpha", rank = 20 },
+      { building = "Grand Forge", name = "Zulu Low", id = "prod-zulu", rank = 2 },
+    },
+    catalogue_chaos = {
+      { building = "Bone Forge", name = "Alpha Unknown", rank = 24, tier = 2 },
+      { building = "Bone Forge", name = "Zulu Low", rank = 5, tier = 1 },
+    },
+    catalogue_fantasy = {
+      { building = "Grand Forge", name = "Alpha High", rank = 20, tier = 2 },
+      { building = "Grand Forge", name = "Zulu Unknown", rank = 1, tier = 1 },
+      { building = "Grand Forge", name = "Zulu Low", rank = 2, tier = 1 },
+    },
+  })
+  local catalogue = table.concat(recipes.lines(106), "\n")
+  local learned = assert(catalogue:find("Zulu Low", 1, true))
+  local chaos = assert(catalogue:find("Chaos Blade", 1, true))
+  local high = assert(catalogue:find("Alpha High", 1, true))
+  local heading = assert(catalogue:find("Production Catalogue", 1, true))
+  local low_unknown = assert(catalogue:find("Zulu Unknown", 1, true))
+  local same_name = assert(catalogue:find("Zulu Low", learned + 1, true))
+  local high_unknown = assert(catalogue:find("Alpha Unknown", 1, true))
+  assert(learned < chaos and chaos < high and high < heading, "known recipes out of rank order")
+  assert(heading < low_unknown and low_unknown < same_name and same_name < high_unknown,
+    "unlearned recipes out of rank order across stations")
+  assert(not catalogue:find("Alpha High", high + 1, true), "learned recipe repeated in catalogue")
+  assert(not catalogue:find("Zulu Low", same_name + 1, true), "station match was listed twice")
+  local jobs = table.concat(require("pages.jobs").lines(106), "\n")
+  assert(jobs:find("Zulu Low", 1, true) < jobs:find("Alpha High", 1, true))
+  assert(not jobs:find("Zulu Unknown", 1, true))
+end
+
 window.set_page("recipes")
 recipes.search("mana crystal")
 render()
@@ -424,3 +463,4 @@ state.apply("Buildings", { buildplans = { "Soul Well|Global|||400|each realm|360
 render()
 assert(visible("Unbuilt Buildings") and click(button("Soul Well")), "empty account could not build")
 print("Unbuilt building catalogue and construction actions: PASS")
+check_recipe_order()

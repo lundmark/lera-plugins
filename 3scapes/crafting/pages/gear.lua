@@ -154,17 +154,20 @@ function M.masterwork.lines(width)
   return lines, actions
 end
 
-local function sorted_enchants(enchants)
+local function knows_enchant(recipe, realm)
+  return recipe.known == nil
+    or math.floor((tonumber(recipe.known) or 0) / RECIPE_BIT[realm]) % 2 == 1
+end
+
+local function sorted_enchants(enchants, realm)
   local sorted = {}
   for _, recipe in ipairs(enchants) do
     if enchant_id(recipe.id) then sorted[#sorted + 1] = recipe end
   end
   table.sort(sorted, function(a, b)
-    local ar, br = tonumber(a.rank) or math.huge, tonumber(b.rank) or math.huge
-    if ar ~= br then return ar < br end
-    local at, bt = tonumber(a.tier) or math.huge, tonumber(b.tier) or math.huge
-    if at ~= bt then return at < bt end
-    return a.id < b.id
+    local ak, bk = knows_enchant(a, realm), knows_enchant(b, realm)
+    if ak ~= bk then return ak end
+    return pagelib.recipe_rank_less(a, b)
   end)
   return sorted
 end
@@ -220,11 +223,10 @@ function M.enchant.lines(width)
   local item = find_item(items, sel.enchant)
   local id = item and item_id(item.id)
   local rows, buttons = {}, {}
-  for _, recipe in ipairs(sorted_enchants(s.gear.enchants or {})) do
+  for _, recipe in ipairs(sorted_enchants(s.gear.enchants or {}, sel.realm)) do
     local key = recipe.id
     if sel.rune or (id and recipe.kind == item.kind) then
-      local known = recipe.known == nil
-        or math.floor((tonumber(recipe.known) or 0) / RECIPE_BIT[sel.realm]) % 2 == 1
+      local known = knows_enchant(recipe, sel.realm)
       if known and key == sel.recipe then
         local prefix = "cenchant " .. (sel.rune and "rune " or "") .. sel.realm .. " " .. key
         local target = sel.rune and "" or (" on " .. id)
