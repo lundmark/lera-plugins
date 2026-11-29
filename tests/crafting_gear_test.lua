@@ -68,7 +68,7 @@ assert(enchant_text:find(C.gray .. "Minor Keen", 1, true))
 assert(enchant_text:find(C.bright_white .. "Grand Shock", 1, true))
 assert(enchant_text:find(C.bright_cyan .. "Runa", 1, true))
 assert(enchant_text:find(C.bright_green .. "Known", 1, true))
-assert(enchant_text:find(C.yellow .. "Scroll needed", 1, true))
+assert(enchant_text:find(C.bright_red .. "Scroll needed", 1, true))
 action(gear.enchant, "Select", 2)()
 action(gear.enchant, "Preview")()
 local request = "cenchant preview chaos minor_flame on #12"

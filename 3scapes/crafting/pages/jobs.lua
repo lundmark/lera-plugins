@@ -70,7 +70,7 @@ local function draw_attention(lines, actions, width, s, queues, realms)
   for _, q in ipairs(s.queues) do
     if q.stalled == 1 then
       local missing = q.shortfall and q.shortfall ~= "" and q.shortfall or "materials"
-      rows[#rows + 1] = { q.building or "?", "Missing " .. missing }
+      rows[#rows + 1] = { q.building or "?", C.bright_red .. "Missing " .. missing .. pagelib.RESET }
       buttons[#rows] = { { label = "Inventory", page = "inventory" },
         { label = "Refinery", page = "refinery" } }
     end
@@ -106,7 +106,7 @@ function M.lines(width)
   end
 
   if #s.ready > 0 then
-    add(pagelib.header(width, "Ready to Collect"))
+    add(pagelib.header(width, "Ready to Collect", C.bright_green))
     action("Collect all", "ccollect", #s.ready .. " finished")
     local rows = {}
     for _, item in ipairs(s.ready) do
@@ -131,7 +131,7 @@ function M.lines(width)
     local sorted = {}
     for _, b in ipairs(s.builds) do sorted[#sorted + 1] = b end
     table.sort(sorted, function(a, b) return (a.building or "") < (b.building or "") end)
-    add(pagelib.header(width, "Under Construction"))
+    add(pagelib.header(width, "Under Construction", C.bright_cyan))
     local rows = {}
     for _, b in ipairs(sorted) do
       rows[#rows + 1] = { b.building or "?", b.tier or "-", pagelib.job_time(b.due, b.duration, s.jobs_clock) }

@@ -63,7 +63,8 @@ local function add_unbuilt(lines, actions, width, s, entries)
           or (minutes .. "m")
         local menu = build_menu(plan.name, cost, duration, blocker)
         local label = menu and C.bright_cyan .. plan.name .. pagelib.RESET or plan.name
-        rows[#rows + 1] = { label, cost, duration, blocker or "Available", "" }
+        local status = blocker and (C.bright_red .. blocker) or (C.bright_green .. "Available")
+        rows[#rows + 1] = { label, cost, duration, status .. pagelib.RESET, "" }
         if menu then
           buttons[#rows] = {
             { label = blocker and "Details" or "Build", menu = menu },
@@ -109,9 +110,10 @@ function M.lines(width)
     local b = entries[name]
     local current = b.tier and (tier_color(b.tier) .. "T" .. b.tier .. pagelib.RESET) or "-"
     local target = b.build and b.build.tier or b.pending
-    local status = b.build and "Under construction" or b.pending and "Awaiting funding" or "Built"
+    local status = b.build and (C.bright_cyan .. "Under construction")
+      or b.pending and (C.yellow .. "Awaiting funding") or (C.bright_green .. "Built")
     local timer = b.build and pagelib.job_time(b.build.due, b.build.duration, s.jobs_clock) or "-"
-    rows[#rows + 1] = { name, current, target and ("T" .. target) or "-", status, timer }
+    rows[#rows + 1] = { name, current, target and ("T" .. target) or "-", status .. pagelib.RESET, timer }
   end
   if #rows > 0 then
     add(pagelib.header(width, "Buildings"))

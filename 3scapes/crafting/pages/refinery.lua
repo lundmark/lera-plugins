@@ -67,7 +67,7 @@ function M.lines(width)
 
     if not legacy and bldg_tier < 1 then
       add(pagelib.header(width, name))
-      add(pagelib.trunc("  " .. C.dim .. "not built" .. pagelib.RESET, width))
+      add(pagelib.trunc("  " .. C.bright_red .. "not built" .. pagelib.RESET, width))
     else
       local suffix = legacy and ""
         or string.format("  T%d  stages 1-%d", bldg_tier, max_tier or 0)
@@ -90,11 +90,13 @@ function M.lines(width)
         local locked = (not legacy) and max_tier and stage > max_tier
         local pct = r.percent or 0
         local color = stage_color(locked, pct)
+        local status = locked and (C.bright_red .. "locked")
+          or (C.bright_green .. (pct > 0 and "allocated" or "available"))
         trows[#trows + 1] = {
           "T" .. stage,
           color .. pagelib.title(r.material or "") .. pagelib.RESET,
           r.min_rank and ("R" .. r.min_rank) or "",
-          locked and "locked" or (pct > 0 and "allocated" or "available"),
+          status .. pagelib.RESET,
           locked and "-" or (pagelib.bar(14, pct, 100, color) .. " " .. pct .. "%"),
         }
       end
