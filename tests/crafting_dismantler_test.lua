@@ -35,8 +35,16 @@ assert(text:find("a rusty sword", 1, true) and text:find("1h 30m online", 1, tru
 assert(text:find("2 Pulsating Meat", 1, true), "tray contents missing")
 assert(text:find("[Collect]", 1, true), "no collect action")
 
--- Nothing in it: no section at all.
+-- Nothing in it: the section still shows, with how to use it.
 state.apply("Jobs", { full = 1, dismantler_slots = 1, dismantler = {} })
 text = table.concat(require("pages.jobs").lines(72), "\n")
-assert(not text:find("Dismantler", 1, true), "empty Dismantler shown")
+assert(text:find("Dismantler", 1, true), "empty Dismantler hidden")
+assert(text:find("0 of 1 slots", 1, true), "empty slot count missing")
+assert(text:find("dismantle all", 1, true), "no hint how to feed it")
+assert(not text:find("[Collect]", 1, true), "collect shown with nothing ready")
+
+-- An older server sends no slot count: the section shows anyway.
+state.apply("Jobs", { full = 1 })
+text = table.concat(require("pages.jobs").lines(72), "\n")
+assert(text:find("Dismantler", 1, true), "Dismantler hidden without a slot count")
 print("Dismantler jobs: PASS")

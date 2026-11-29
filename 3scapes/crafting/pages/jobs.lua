@@ -120,8 +120,17 @@ local function draw_dismantler(lines, actions, width, s)
       .. "Crafting Hall with 'dismantle collect'." }
   end
   lines[#lines + 1] = pagelib.header(width, "Dismantler")
-  lines[#lines + 1] = pagelib.kv(width, "Slots:", #s.dismantler .. " of " .. s.dismantler_slots
-    .. " slots in use")
+  local used = #s.dismantler
+  lines[#lines + 1] = pagelib.kv(width, "Slots:", s.dismantler_slots > 0
+    and (used .. " of " .. s.dismantler_slots .. " slots in use") or (used .. " in use"))
+  if used == 0 then
+    lines[#lines + 1] = pagelib.trunc("  " .. C.dim .. "Empty. Feed it loot in the Crafting Hall:"
+      .. pagelib.RESET, width)
+    lines[#lines + 1] = pagelib.trunc("  " .. C.dim .. "dismantle <item> or dismantle all"
+      .. pagelib.RESET, width)
+    lines[#lines + 1] = ""
+    return
+  end
   if ready > 0 then
     pagelib.action_row(lines, actions, width, { { label = "Collect", command = "dismantle collect" } },
       ready .. " finished, in the Crafting Hall")
@@ -211,7 +220,7 @@ function M.lines(width)
     add("")
   end
 
-  if #s.dismantler > 0 then draw_dismantler(lines, actions, width, s) end
+  draw_dismantler(lines, actions, width, s)
 
   add(pagelib.header(width, "Production"))
   add(pagelib.kv(width, "Total queued:", pagelib.meter(s.queue_total, s.queue_cap, 33)))
