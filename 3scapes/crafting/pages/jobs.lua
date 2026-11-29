@@ -94,6 +94,44 @@ local function draw_attention(lines, actions, width, s, queues, realms)
   add("")
 end
 
+-- Active seconds as "1h 30m": the Dismantler's clock only runs while the
+-- player is online, so this is not a countdown to a time of day.
+local function active_time(secs)
+  local h, m = math.floor(secs / 3600), math.floor((secs % 3600) / 60)
+  if h > 0 and m > 0 then return h .. "h " .. m .. "m" end
+  if h > 0 then return h .. "h" end
+  return math.max(m, 1) .. "m"
+end
+
+-- The Dismantler in the Crafting Hall: each slot's piece and its state.
+local function draw_dismantler(lines, actions, width, s)
+  local rows, details, ready = {}, {}, 0
+  for _, job in ipairs(s.dismantler) do
+    local status
+    if job.ready == 1 then
+      ready = ready + 1
+      status = (job.out and job.out ~= "") and (C.bright_green .. job.out .. pagelib.RESET)
+        or (C.dim .. "nothing saved" .. pagelib.RESET)
+    else
+      status = active_time(tonumber(job.left) or 0) .. " online"
+    end
+    rows[#rows + 1] = { job.name or "something", status }
+    details[#rows] = { hover = "Time only passes while you are online. Collect in the "
+      .. "Crafting Hall with 'dismantle collect'." }
+  end
+  lines[#lines + 1] = pagelib.header(width, "Dismantler")
+  lines[#lines + 1] = pagelib.kv(width, "Slots:", #s.dismantler .. " of " .. s.dismantler_slots
+    .. " slots in use")
+  if ready > 0 then
+    pagelib.action_row(lines, actions, width, { { label = "Collect", command = "dismantle collect" } },
+      ready .. " finished, in the Crafting Hall")
+  end
+  pagelib.add_table(lines, width, {
+    { title = "Piece", w = "*" }, { title = "Left / tray", w = 30 },
+  }, rows, actions, details)
+  lines[#lines + 1] = ""
+end
+
 function M.lines(width)
   width = pagelib.page_width(width)
   local s = state.get()
@@ -172,6 +210,8 @@ function M.lines(width)
     }, rows)
     add("")
   end
+
+  if #s.dismantler > 0 then draw_dismantler(lines, actions, width, s) end
 
   add(pagelib.header(width, "Production"))
   add(pagelib.kv(width, "Total queued:", pagelib.meter(s.queue_total, s.queue_cap, 33)))
