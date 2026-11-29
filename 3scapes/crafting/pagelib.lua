@@ -65,7 +65,13 @@ end
 -- Alternating row color for a zebra-striped list: pass the row's 0-based
 -- index. Kept as one function so every page stripes with the same rhythm.
 function pagelib.zebra(i)
-  return (i % 2 == 0) and pagelib.C.white or pagelib.C.dim
+  return (i % 2 == 0) and pagelib.C.bright_white or pagelib.C.white
+end
+
+local function table_cell(value, color)
+  local text = tostring(value or "")
+  if not color or text == "" or text:find("\27", 1, true) then return text end
+  return color .. text .. pagelib.RESET
 end
 
 -- Strip SGR escapes and measure what's left. Simpler than the trunc walker
@@ -276,10 +282,10 @@ function pagelib.columns(width, cols, rows)
     end
   end
 
-  local function row_str(cells)
+  local function row_str(cells, color)
     local parts = {}
     for i = 1, n do
-      parts[i] = pagelib.trunc(tostring(cells[i] or ""), widths[i])
+      parts[i] = pagelib.trunc(table_cell(cells[i], color), widths[i])
     end
     local row = table.concat(parts, " ")
     return width < sep_total and pagelib.trunc(row, width) or row
@@ -291,8 +297,10 @@ function pagelib.columns(width, cols, rows)
     header_cells[i] = pagelib.C.dim .. (c.title or "")
   end
   out[1] = row_str(header_cells)
-  for _, r in ipairs(rows) do
-    out[#out + 1] = row_str(r)
+  local stripe = -1
+  for _, row in ipairs(rows) do
+    if not row.continuation then stripe = stripe + 1 end
+    out[#out + 1] = row_str(row, pagelib.zebra(stripe))
   end
   return out, widths
 end
@@ -325,9 +333,12 @@ function pagelib.add_table(lines, width, spec, rows, actions, buttons)
   if width < fixed + (flexible and 14 or 0) then
     local primary = flexible or 1
     lines[#lines + 1] = pagelib.trunc(pagelib.C.dim .. spec[primary].title .. pagelib.RESET, width)
+    local stripe = -1
     for i, row in ipairs(rows) do
       local first_line = #lines + 1
-      lines[#lines + 1] = pagelib.trunc(tostring(row[primary] or "-"), width)
+      if not row.continuation then stripe = stripe + 1 end
+      local color = pagelib.zebra(stripe)
+      lines[#lines + 1] = pagelib.trunc(table_cell(row[primary] or "-", color), width)
       local row_buttons = buttons and buttons[i]
       mark_primary(actions, #lines, row_buttons and row_buttons.primary, row[primary], width)
       for col, column in ipairs(spec) do
@@ -337,7 +348,7 @@ function pagelib.add_table(lines, width, spec, rows, actions, buttons)
           if pagelib.visible_width(value) + #column.title + 4 > width then
             value = value:gsub("^%[[^%]]*%] ", "")
           end
-          lines[#lines + 1] = pagelib.trunc("  " .. column.title .. ": " .. value, width)
+          lines[#lines + 1] = pagelib.trunc("  " .. column.title .. ": " .. table_cell(value, color), width)
         end
       end
       if row_buttons and #row_buttons > 0 then
