@@ -63,7 +63,8 @@ function M.reset()
     buildings = {}, refineries = {}, build_plans = {},
 
     builds = {}, pending_builds = {}, masterwork = {}, queues = {}, queue_total = 0, queue_cap = 0, ready = {},
-    repeat_rules = {}, dismantler = {}, dismantler_slots = 0,
+    repeat_rules = {}, dismantler = {}, dismantler_slots = 0, dismantler_queued = 0,
+    dismantler_eta = 0, dismantler_quality = 0,
 
     recipes_known = {}, recipes_catalogue = {},
 
@@ -289,6 +290,9 @@ local function apply_jobs(m)
   rec.ready = m.ready or {}
   rec.dismantler = type(m.dismantler) == "table" and m.dismantler or {}
   rec.dismantler_slots = num(m.dismantler_slots)
+  rec.dismantler_queued = num(m.dismantler_queued)
+  rec.dismantler_eta = num(m.dismantler_eta)
+  rec.dismantler_quality = num(m.dismantler_quality)
   local rows = type(m.automation) == "table" and m.automation or {}
   rec.automation = type(rows[1]) == "table" and rows[1] or nil
   rec.jobs_clock = rec.automation and rec.automation.idle == 1 and lera.time() or nil
