@@ -2,6 +2,7 @@
 local pagelib = require("pagelib")
 local state = require("state")
 
+local C = pagelib.C
 local M = {}
 local session, selection
 local REALMS = { "chaos", "fantasy", "science" }
@@ -168,6 +169,28 @@ local function sorted_enchants(enchants)
   return sorted
 end
 
+local function enchant_row(recipe, known, index)
+  local color = index % 2 == 1 and C.bright_white or C.white
+  local row = {
+    pagelib.title(recipe.id:gsub("_", " ")), recipe.effect or "",
+    "T" .. tostring(recipe.tier) .. " R" .. tostring(recipe.rank), recipe.cost or "",
+  }
+  for column, text in ipairs(row) do
+    row[column] = color .. text .. pagelib.RESET
+  end
+
+  if recipe.known == nil then
+    row[5] = ""
+  elseif known then
+    row[5] = C.bright_green .. "Known" .. pagelib.RESET
+  elseif tonumber(recipe.rank) == 1 then
+    row[5] = C.bright_cyan .. "Runa" .. pagelib.RESET
+  else
+    row[5] = C.yellow .. "Scroll needed" .. pagelib.RESET
+  end
+  return row
+end
+
 M.enchant = { open = function()
   local _, sel = current()
   if not sel.refreshed or lera.time() - sel.refreshed > 15 then refresh() end
@@ -221,9 +244,7 @@ function M.enchant.lines(width)
           end
         end)
       end
-      rows[#rows + 1] = { pagelib.title(key:gsub("_", " ")), recipe.effect,
-        "T" .. tostring(recipe.tier) .. " R" .. tostring(recipe.rank), recipe.cost,
-        known and "" or (tonumber(recipe.rank) == 1 and "Runa" or "Scroll needed") }
+      rows[#rows + 1] = enchant_row(recipe, known, #rows + 1)
       if known then
         buttons[#rows] = { { label = key == sel.recipe and "Selected" or "Select",
           activate = function() sel.recipe, sel.request = key, nil end } }
@@ -239,6 +260,7 @@ function M.enchant.lines(width)
     pagelib.add_table(lines, width, {
       { title = "Enchantment", w = "*" }, { title = "Effect", w = 17 },
       { title = "Requires", w = 10 }, { title = "Base cost", w = 14 }, { title = "Recipe", w = 14 },
+      { title = "Action", w = 10 },
     }, rows, actions, buttons)
   end
   return lines, actions
