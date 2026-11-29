@@ -55,7 +55,11 @@ local function next_cost(skill)
   else
     cost = cost .. "x"
   end
-  return color .. cost .. " " .. (skill.train_abbr or "?") .. RESET
+  local token = skill.train_abbr or "?"
+  if skill.train_realm == "any" and (tonumber(skill.train_tier) or 0) > 0 then
+    token = "T" .. skill.train_tier .. " any"
+  end
+  return color .. cost .. " " .. token .. RESET
 end
 
 local function skill_buttons(name, skill)

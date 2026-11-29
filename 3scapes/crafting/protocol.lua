@@ -20,7 +20,7 @@ local M = {}
 local PACKAGES = {
   info = "Info", state = "State",
   infodata = "Info", statedata = "State", skills = "Skills",
-  structures = "Buildings", jobs = "Jobs", recipes = "Recipes",
+  structures = "Buildings", jobs = "Jobs", recipes = "Recipes", refining = "Refining",
   market = "Market",
   reference = "Reference",
   gear = "Gear", gearquote = "Gearquote",
@@ -290,6 +290,12 @@ local BATCHES = {
     close = function() return true end },
   Reference = { prefix = "reference", lists = { b = "buildings", s = "skills" },
     close = function() return true end },
+  Refining = { prefix = "refining", lists = { s = "stations" },
+    close = function(rows, snapshot)
+      if type(rows[1]) ~= "number" then return false end
+      snapshot.clock = rows[1]
+      return true
+    end },
   Gear = { prefix = "gear", lists = { i = "items", e = "enchants" },
     close = function() return true end },
 }

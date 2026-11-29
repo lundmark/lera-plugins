@@ -308,6 +308,7 @@ local function apply_buildings(m)
 end
 
 local function apply_jobs(m)
+  rec.jobs_received = true
   rec.builds = m.builds or {}
   rec.pending_builds = m.pending_builds or {}
   rec.masterwork = m.masterwork or {}
@@ -367,11 +368,21 @@ local function apply_reference(m)
   if type(m.buildings) == "table" then rec.building_reference = reference_text(m.buildings) end
 end
 
+local function apply_refining(m)
+  rec.refining = {}
+  rec.refining_clock = tonumber(m.clock) or 0
+  for _, row in ipairs(m.stations or {}) do
+    if type(row) == "table" and type(row.building) == "string" then
+      rec.refining[row.building] = row
+    end
+  end
+end
+
 local APPLY = {
   Reference = apply_reference,
   Info = apply_info, State = apply_state, Skills = apply_skills,
   Buildings = apply_buildings, Jobs = apply_jobs, Recipes = apply_recipes,
-  Market = apply_market,
+  Market = apply_market, Refining = apply_refining,
   Gear = function(m) rec.gear = m end,
   Gearquote = function(m) rec.gear_quote = m end,
 }
