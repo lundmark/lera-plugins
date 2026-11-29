@@ -15,6 +15,7 @@ pagelib.C = {
   cyan         = "\27[36m",
   bright_cyan  = "\27[96m",
   white        = "\27[37m",
+  bright_white = "\27[97m",
   dim          = "\27[90m",
   magenta      = "\27[35m",
 }
