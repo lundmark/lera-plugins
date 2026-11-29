@@ -5,6 +5,7 @@ local state = require("state")
 local M = {}
 local session, selection
 local REALMS = { "chaos", "fantasy", "science" }
+local RECIPE_BIT = { chaos = 1, fantasy = 2, science = 4 }
 
 local function current()
   local s = state.get()
@@ -152,7 +153,25 @@ function M.masterwork.lines(width)
   return lines, actions
 end
 
-M.enchant = { open = open }
+local function sorted_enchants(enchants)
+  local sorted = {}
+  for _, recipe in ipairs(enchants) do
+    if enchant_id(recipe.id) then sorted[#sorted + 1] = recipe end
+  end
+  table.sort(sorted, function(a, b)
+    local ar, br = tonumber(a.rank) or math.huge, tonumber(b.rank) or math.huge
+    if ar ~= br then return ar < br end
+    local at, bt = tonumber(a.tier) or math.huge, tonumber(b.tier) or math.huge
+    if at ~= bt then return at < bt end
+    return a.id < b.id
+  end)
+  return sorted
+end
+
+M.enchant = { open = function()
+  local _, sel = current()
+  if not sel.refreshed or lera.time() - sel.refreshed > 15 then refresh() end
+end }
 
 function M.enchant.lines(width)
   width = pagelib.page_width(width)
@@ -183,10 +202,12 @@ function M.enchant.lines(width)
   local item = find_item(items, sel.enchant)
   local id = item and item_id(item.id)
   local rows, buttons = {}, {}
-  for _, recipe in ipairs(s.gear.enchants or {}) do
-    local key = enchant_id(recipe.id)
-    if key and (sel.rune or (id and recipe.kind == item.kind)) then
-      if key == sel.recipe then
+  for _, recipe in ipairs(sorted_enchants(s.gear.enchants or {})) do
+    local key = recipe.id
+    if sel.rune or (id and recipe.kind == item.kind) then
+      local known = recipe.known == nil
+        or math.floor((tonumber(recipe.known) or 0) / RECIPE_BIT[sel.realm]) % 2 == 1
+      if known and key == sel.recipe then
         local prefix = "cenchant " .. (sel.rune and "rune " or "") .. sel.realm .. " " .. key
         local target = sel.rune and "" or (" on " .. id)
         local request = "cenchant preview " .. prefix:sub(10) .. target
@@ -201,9 +222,12 @@ function M.enchant.lines(width)
         end)
       end
       rows[#rows + 1] = { pagelib.title(key:gsub("_", " ")), recipe.effect,
-        "T" .. tostring(recipe.tier) .. " R" .. tostring(recipe.rank), recipe.cost }
-      buttons[#rows] = { { label = key == sel.recipe and "Selected" or "Select",
-        activate = function() sel.recipe, sel.request = key, nil end } }
+        "T" .. tostring(recipe.tier) .. " R" .. tostring(recipe.rank), recipe.cost,
+        known and "" or (tonumber(recipe.rank) == 1 and "Runa" or "Scroll needed") }
+      if known then
+        buttons[#rows] = { { label = key == sel.recipe and "Selected" or "Select",
+          activate = function() sel.recipe, sel.request = key, nil end } }
+      end
     end
   end
   if not sel.rune then
@@ -214,7 +238,7 @@ function M.enchant.lines(width)
   if #rows > 0 then
     pagelib.add_table(lines, width, {
       { title = "Enchantment", w = "*" }, { title = "Effect", w = 17 },
-      { title = "Requires", w = 10 }, { title = "Base cost", w = 14 }, { title = "Action", w = 11 },
+      { title = "Requires", w = 10 }, { title = "Base cost", w = 14 }, { title = "Recipe", w = 14 },
     }, rows, actions, buttons)
   end
   return lines, actions
