@@ -110,10 +110,9 @@ local function render_columns(lines, actions, width, names, skills)
     local skill = skills[name]
     local status = training_status(skill)
     local train, auto = skill_buttons(name, skill)
-    local dim = skill.unlocked == 1 and C.white or C.dim
 
     local cells = {
-      dim .. pagelib.title(name) .. RESET,
+      pagelib.title(name),
       skill.unlocked == 1 and tostring(skill.rank or 0) or "-",
       progress_text(skill, progress_width),
       next_cost(skill),
@@ -144,13 +143,14 @@ local function render_columns(lines, actions, width, names, skills)
 end
 
 local function render_compact(lines, actions, width, names, skills)
-  for _, name in ipairs(names) do
+  for i, name in ipairs(names) do
     local first = #lines + 1
+    local color = pagelib.zebra(i - 1)
     local skill = skills[name]
     local status = training_status(skill)
     local rank = skill.unlocked == 1 and (" R" .. tostring(skill.rank or 0)) or ""
-    lines[#lines + 1] = pagelib.trunc(pagelib.title(name) .. rank .. "  " .. status[2] .. status[1]
-      .. RESET, width)
+    lines[#lines + 1] = pagelib.trunc(color .. pagelib.title(name) .. rank .. "  "
+      .. status[2] .. status[1] .. RESET, width)
     if skill.unlocked == 1 and skill.can_train ~= -1 then
       local xp = progress_text(skill, math.min(24, width - 2))
       lines[#lines + 1] = pagelib.trunc("  " .. xp .. " XP", width)

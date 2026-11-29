@@ -98,6 +98,7 @@ local function choose(label)
 end
 
 state.apply("Skills", { skills_0 = {
+  alchemy = { unlocked = 1, can_train = 0, train_realm = "Fantasy", rank = 1 },
   woodwork = { unlocked = 1, can_train = 1, train_realm = "Fantasy", rank = 2, trained = 2,
     train_cost = 3, train_have = 24, train_abbr = "wrn", autotrain = 0,
     into = 140, to_next = -40, xp_rank = 4 },
@@ -140,6 +141,13 @@ assert(drawn[reaving_y]:find("45/150", 1, true) and drawn[reaving_y]:find("Needs
 local _, gemcraft_y = button("Gemcraft")
 assert(drawn[gemcraft_y]:find("50/50", 1, true)
   and drawn[gemcraft_y]:find("Needs tokens", 1, true))
+local skills_page = require("pages.skills")
+for _, width in ipairs({ 48, 106 }) do
+  local text = table.concat(skills_page.lines(width), "\n")
+  assert(text:find(pagelib.C.bright_white .. "Alchemy", 1, true))
+  assert(text:find(pagelib.C.gray .. "Gemcraft", 1, true))
+  assert(text:find(pagelib.C.yellow .. "Needs tokens", 1, true))
+end
 assert(drawn[reaving_y]:find("[", 1, true) == drawn[train_y]:find("[", 1, true),
   "skill XP bars are not in the same column")
 assert(not click(55, train_y), "plain skill text must not send a command")
