@@ -16,6 +16,7 @@ pagelib.C = {
   bright_cyan  = "\27[96m",
   white        = "\27[37m",
   bright_white = "\27[97m",
+  gray         = "\27[38;2;165;165;165m",
   dim          = "\27[90m",
   magenta      = "\27[35m",
 }
@@ -65,7 +66,7 @@ end
 -- Alternating row color for a zebra-striped list: pass the row's 0-based
 -- index. Kept as one function so every page stripes with the same rhythm.
 function pagelib.zebra(i)
-  return (i % 2 == 0) and pagelib.C.bright_white or pagelib.C.white
+  return (i % 2 == 0) and pagelib.C.bright_white or pagelib.C.gray
 end
 
 function pagelib.recipe_rank_less(a, b)
@@ -449,7 +450,7 @@ function pagelib.action_row(lines, actions, width, buttons, detail)
     local label = "[" .. button.label .. "]"
     local last = col + #label
     if last > width then break end
-    row[#row + 1] = pagelib.C.bright_cyan .. label .. pagelib.RESET .. " "
+    row[#row + 1] = (button.color or pagelib.C.bright_cyan) .. label .. pagelib.RESET .. " "
     spans[#spans + 1] = { first = col, last = last, command = button.command,
       page = button.page, menu = button.menu, activate = button.activate,
       allow_repeat = button.allow_repeat, hover = button.hover }

@@ -38,7 +38,7 @@ local function render_list(lines, width, records, types, actions, recipe_actions
   local spec = recipe_actions and {
     { title = "Recipe", w = "*" }, { title = "Rank", w = 5 },
     { title = "Station", w = 20 }, { title = "Base time", w = 9 },
-    { title = "Ingredients", w = 18 }, { title = "Action / Status", w = 22 },
+    { title = "Ingredients", w = 18 }, { title = "Action / Status", w = 25 },
   } or {
     { title = "Recipe", w = "*" }, { title = "Rank", w = 5 },
     { title = "Station", w = 34 }, { title = "Tier", w = 5 },
@@ -55,9 +55,6 @@ local function render_list(lines, width, records, types, actions, recipe_actions
     if recipe_actions then
       local materials = recipe.materials and recipe.materials ~= "" and recipe.materials or "-"
       local row_buttons, status = recipe_actions(entry)
-      if row_buttons and row_buttons.primary then
-        name = C.bright_cyan .. name .. pagelib.RESET
-      end
       rows[#rows + 1] = { name, rank, station, duration(recipe.time), materials, status }
       buttons[#rows] = row_buttons
     else
