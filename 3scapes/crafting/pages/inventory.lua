@@ -10,6 +10,28 @@ local C = pagelib.C
 local M = {}
 
 local REALMS = { "Chaos", "Fantasy", "Science" }
+local GRADES = {
+  { "crude", C.yellow }, { "poor", C.dim }, { "average", C.white },
+  { "good", C.green }, { "superior", C.cyan }, { "legendary", C.magenta },
+}
+
+local function add_grade_rows(rows, material, width)
+  if type(material.grades) ~= "string" or material.grades == "" then return end
+  local detail, index = "", 0
+  for part in material.grades:gmatch("[^,]+") do
+    index = index + 1
+    local count, grade = tonumber(part), GRADES[index]
+    if count and count > 0 and grade then
+      local entry = pagelib.fmt_num(count) .. "x " .. grade[2] .. grade[1] .. pagelib.RESET
+      if detail ~= "" and pagelib.visible_width(detail .. ", " .. entry) > width then
+        rows[#rows + 1] = { "  " .. detail, "", "" }
+        detail = ""
+      end
+      detail = detail == "" and entry or (detail .. ", " .. entry)
+    end
+  end
+  if detail ~= "" then rows[#rows + 1] = { "  " .. detail, "", "" } end
+end
 
 function M.lines(width)
   width = pagelib.page_width(width)
@@ -99,12 +121,14 @@ function M.lines(width)
       add(pagelib.header(width, realm, rc))
       local rows = {}
       for _, m in ipairs(rows_in) do
-        rows[#rows + 1] = { pagelib.title(m.name or "?"), pagelib.fmt_num(m.qty),
-          m.category or "", (m.quality and m.quality ~= "") and m.quality or "-" }
+        local category = m.category or ""
+        if category == "Refined" then category = C.green .. category .. pagelib.RESET end
+        rows[#rows + 1] = { pagelib.title(m.name or "?"), pagelib.fmt_num(m.qty), category }
+        add_grade_rows(rows, m, math.max(12, width - 25))
       end
       pagelib.add_table(lines, width, {
         { title = "Material", w = "*" }, { title = "In stock", w = 9 },
-        { title = "Type", w = 12 }, { title = "Quality spread", w = math.floor(width / 2) },
+        { title = "Type", w = 12 },
       }, rows)
     end
   end

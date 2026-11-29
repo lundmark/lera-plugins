@@ -324,6 +324,8 @@ local APPLY = {
   Info = apply_info, State = apply_state, Skills = apply_skills,
   Buildings = apply_buildings, Jobs = apply_jobs, Recipes = apply_recipes,
   Market = apply_market,
+  Gear = function(m) rec.gear = m end,
+  Gearquote = function(m) rec.gear_quote = m end,
 }
 
 function M.apply(sub, mirror)
