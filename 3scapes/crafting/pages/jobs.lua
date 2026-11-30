@@ -94,6 +94,71 @@ local function draw_attention(lines, actions, width, s, queues, realms)
   add("")
 end
 
+-- Active seconds as "1h 30m": the Dismantler's clock only runs while the
+-- player is online, so this is not a countdown to a time of day.
+local function active_time(secs)
+  local h, m = math.floor(secs / 3600), math.floor((secs % 3600) / 60)
+  if h > 0 and m > 0 then return h .. "h " .. m .. "m" end
+  if h > 0 then return h .. "h" end
+  return math.max(m, 1) .. "m"
+end
+
+local QUALITY = { "junk", "poor", "fair", "good", "fine", "superb" }
+
+-- "[####......] fair": the queue's average band (x10, 0-50) as ten cells.
+local function quality_bar(q10)
+  local fill = math.max(0, math.min(10, math.floor(q10 / 5)))
+  local word = QUALITY[math.min(6, math.floor((q10 + 5) / 10) + 1)]
+  return "[" .. string.rep("#", fill) .. string.rep(".", 10 - fill) .. "] " .. word
+end
+
+-- The Dismantler in the Crafting Hall: how many pieces are in, their
+-- average quality, how long it all takes, the piece at work, the trays.
+local function draw_dismantler(lines, actions, width, s)
+  local function add(text) lines[#lines + 1] = text end
+  local working, tray
+  for _, row in ipairs(s.dismantler) do
+    if row.ready == 1 then tray = row else working = row end
+  end
+  local queued = s.dismantler_queued > 0 and s.dismantler_queued or (working and 1 or 0)
+
+  add(pagelib.header(width, "Dismantler"))
+  add(pagelib.kv(width, "Pieces:", s.dismantler_slots > 0
+    and (queued .. " of " .. s.dismantler_slots) or tostring(queued)))
+  if working then
+    add(pagelib.kv(width, "Quality:", quality_bar(s.dismantler_quality)))
+    add(pagelib.kv(width, "Done in:", "about " .. active_time(s.dismantler_eta) .. " online"))
+    add(pagelib.kv(width, "Chewing:", (working.name or "something") .. " ("
+      .. active_time(tonumber(working.left) or 0) .. " left)"))
+  else
+    add(pagelib.trunc("  " .. C.dim .. "Empty. Feed it loot in the Crafting Hall:" .. pagelib.RESET,
+      width))
+    add(pagelib.trunc("  " .. C.dim .. "dismantle <item> or dismantle all [from <bag>]"
+      .. pagelib.RESET, width))
+  end
+  if tray then
+    add(pagelib.kv(width, "Trays:", tray.name or ""))
+    if tray.out and tray.out ~= "" then
+      -- Wrapped at the commas, never cut: the trays can hold many materials.
+      local line = ""
+      for part in (tray.out .. ", "):gmatch("(.-), ") do
+        local next_line = line == "" and part or (line .. ", " .. part)
+        if line ~= "" and #next_line + 4 > width then
+          add("    " .. C.bright_green .. line .. "," .. pagelib.RESET)
+          next_line = part
+        end
+        line = next_line
+      end
+      add("    " .. C.bright_green .. line .. pagelib.RESET)
+    else
+      add("    " .. C.dim .. "nothing worth saving" .. pagelib.RESET)
+    end
+    pagelib.action_row(lines, actions, width, { { label = "Collect", command = "dismantle collect" } },
+      "in the Crafting Hall")
+  end
+  add("")
+end
+
 function M.lines(width)
   width = pagelib.page_width(width)
   local s = state.get()
@@ -172,6 +237,8 @@ function M.lines(width)
     }, rows)
     add("")
   end
+
+  draw_dismantler(lines, actions, width, s)
 
   add(pagelib.header(width, "Production"))
   add(pagelib.kv(width, "Total queued:", pagelib.meter(s.queue_total, s.queue_cap, 33)))

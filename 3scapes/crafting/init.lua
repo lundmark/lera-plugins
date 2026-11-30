@@ -140,7 +140,9 @@ local function show_status()
     State = { "souls", "soul_cap", "stock_used", "stock_cap", "soul_tiers",
       "materials", "tokens_chaos", "tokens_fantasy", "tokens_science" },
     Buildings = { "bldgs", "refineries" },
-    Jobs = { "builds", "masterwork", "queues", "queue_total", "queue_cap", "ready" },
+    Jobs = { "builds", "masterwork", "queues", "queue_total", "queue_cap", "ready",
+      "dismantler", "dismantler_slots", "dismantler_queued", "dismantler_eta",
+      "dismantler_quality" },
     Market = { "orders", "material_orders", "exchanges", "auctions" },
   }
   for _, sub in ipairs({ "Info", "State", "Buildings", "Jobs", "Market" }) do

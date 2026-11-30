@@ -221,7 +221,7 @@ end
 
 local JOB_LISTS = {
   b = "builds", p = "pending_builds", m = "masterwork",
-  q = "queues", r = "ready", a = "automation",
+  q = "queues", r = "ready", a = "automation", d = "dismantler",
 }
 
 -- Craft.Market batches (players/skuggis/crafting doc/GMCP.md): prefix mkt_,
@@ -239,6 +239,11 @@ local BATCHES = {
     close = function(rows, snapshot)
       if type(rows[1]) ~= "number" or type(rows[2]) ~= "number" then return false end
       snapshot.queue_total, snapshot.queue_cap = rows[1], rows[2]
+      -- The Dismantler (2026-11-29): queue size, pieces queued, total ETA in
+      -- active seconds, average quality (band x10). Older servers send two.
+      local function n(i) return type(rows[i]) == "number" and rows[i] or 0 end
+      snapshot.dismantler_slots, snapshot.dismantler_queued = n(3), n(4)
+      snapshot.dismantler_eta, snapshot.dismantler_quality = n(5), n(6)
       return true
     end },
   Market = { prefix = "mkt", lists = MARKET_LISTS,
