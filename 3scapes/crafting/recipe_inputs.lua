@@ -18,10 +18,14 @@ function M.parse(text)
   if type(text) ~= "string" or text == "" then return nil end
   local inputs = {}
   for entry in (text .. ","):gmatch("([^,]*),") do
-    local qty, name = entry:match("^%s*(%d+)x%s+(.+)$")
+    local qty, name = entry:match("^%s*(%d+)x(%s.*)$")
     if not qty then return nil end
     local names = {}
-    for option in (name .. " or "):gmatch("(.-) or ") do names[#names + 1] = option end
+    for option in (name .. " or "):gmatch("(.-) or ") do
+      option = option:match("^%s*(.-)%s*$")
+      if option == "" then return nil end
+      names[#names + 1] = option
+    end
     inputs[#inputs + 1] = { qty = tonumber(qty), name = names[1], names = names }
   end
   return inputs
@@ -30,20 +34,22 @@ end
 function M.has_stock(inputs, stock)
   if not inputs then return false end
   local needed = {}
-  for _, input in ipairs(inputs) do
-    -- Either option will do, as long as it alone has the quantity.
-    local found = false
+  local function search(index)
+    local input = inputs[index]
+    if not input then return true end
+    -- One option must supply the full quantity; retry if later entries fail.
     for _, name in ipairs(input.names or { input.name }) do
       local key = name:lower()
-      if (needed[key] or 0) + input.qty <= (stock[key] or 0) then
-        needed[key] = (needed[key] or 0) + input.qty
-        found = true
-        break
+      local previous = needed[key] or 0
+      if previous + input.qty <= (stock[key] or 0) then
+        needed[key] = previous + input.qty
+        if search(index + 1) then return true end
+        needed[key] = previous
       end
     end
-    if not found then return false end
+    return false
   end
-  return true
+  return search(1)
 end
 
 function M.total(inputs, quantity)
