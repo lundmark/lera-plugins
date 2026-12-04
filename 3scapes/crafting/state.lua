@@ -62,7 +62,7 @@ function M.reset()
     skill_reference = {}, building_reference = {},
 
     buildings = {}, refineries = {}, build_plans = {}, upgrade_tiers = {}, building_types = {},
-    building_help = {}, building_upgrade_quotes = {}, refinery_skills = {},
+    building_help = {}, refinery_skills = {},
 
     builds = {}, pending_builds = {}, masterwork = {}, queues = {}, queue_total = 0, queue_cap = 0, ready = {},
     repeat_rules = {}, dismantler = {}, dismantler_slots = 0, dismantler_queued = 0,
@@ -108,15 +108,13 @@ local function apply_info(m)
   rec.bonus_logistics = num(b.logistics)
   rec.bonus_soul_cap = num(b.soul_cap)
   rec.bonus_soul_gain = num(b.soul_gain)
-  rec.upgrade_tiers, rec.building_upgrade_quotes = {}, {}
+  rec.upgrade_tiers = {}
   if type(m.upgrade_tiers) ~= "table" then return end
   for _, row in ipairs(m.upgrade_tiers) do
     if type(row) == "string" then
       local tier, cost, duration = row:match("^(%d+)|(%d+)|(%d+)$")
       if tier then
-        tier, cost, duration = tonumber(tier), tonumber(cost), tonumber(duration)
-        rec.upgrade_tiers[tier] = { cost = cost, duration = duration }
-        rec.building_upgrade_quotes[tier] = { cost = cost, seconds = duration }
+        rec.upgrade_tiers[tonumber(tier)] = { cost = tonumber(cost), duration = tonumber(duration) }
       end
     end
   end

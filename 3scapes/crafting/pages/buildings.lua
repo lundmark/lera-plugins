@@ -47,14 +47,14 @@ local function building_hover(s, name, plan, current, target)
   elseif TIER_EFFECTS[help.kind] then
     lines[#lines + 1] = TIER_EFFECTS[help.kind]
   end
-  local quote = s.building_upgrade_quotes[tier]
+  local quote = s.upgrade_tiers[tier]
   if tier == 1 and plan then
     lines[#lines + 1] = "Tier 1 | " .. pagelib.fmt_num(plan.cost) .. " " .. plan.token
       .. " | " .. math.ceil(plan.duration / 60) .. "m"
   elseif quote and plan then
     lines[#lines + 1] = "Tier " .. tier .. " | " .. pagelib.fmt_num(quote.cost)
       .. " T" .. tier .. " tokens " .. (plan.realm == "Global" and "per realm" or "in " .. plan.realm)
-      .. " | " .. math.ceil(quote.seconds / 60) .. "m"
+      .. " | " .. math.ceil(quote.duration / 60) .. "m"
   end
   return table.concat(lines, "\n")
 end
