@@ -1,5 +1,7 @@
 -- Saved server settings and the repeat plan by realm.
 local pagelib = require("pagelib")
+local scrolls = require("scrolls")
+local production = require("production")
 local state = require("state")
 
 local M = {}
@@ -12,9 +14,15 @@ function M.lines(width)
   local lines, actions = { pagelib.header(width, "Crafting Automation") }, {}
   local function add(text) lines[#lines + 1] = pagelib.trunc(text, width) end
 
+  pagelib.action_row(lines, actions, width, {
+    { label = scrolls.auto_read() and "x" or " ",
+      activate = function() scrolls.set_auto_read(not scrolls.auto_read()) end },
+  }, "Auto-read recipe scrolls")
+  add("")
+
   if not plan then
     add("Waiting for automation settings from Craft.Jobs.")
-    return lines
+    return lines, actions
   end
 
   local running, collect = plan.enabled == 1, plan.collect == 1
@@ -32,10 +40,13 @@ function M.lines(width)
     { "Auto-collect", recipient },
     { "Material reserve", (plan.reserve or 0) .. " of each input" },
   }, actions, {
-    { { label = running and "Pause" or "Start", command = running and "cmake auto off" or "cmake auto on" } },
+    { { label = running and "Pause" or "Start", command = running and "cmake auto off" or "cmake auto on",
+      hover = "Controls whether saved repeat recipes start. Pausing keeps the recipes and leaves manual jobs alone." } },
     { { label = collect and "Auto-collect on" or "Auto-collect off",
-      command = collect and "cmake auto collect off" or "cmake auto collect on" } },
-    { { label = "Reserve", menu = { title = "Keep this many of each input", items = items } } },
+      command = collect and "cmake auto collect off" or "cmake auto collect on",
+      hover = "Delivers finished items to the character who enabled it, while that character is online and can carry them." } },
+    { { label = "Reserve", menu = { title = "Keep this many of each input", items = items },
+      hover = "Repeat recipes leave at least this many of each ingredient in storage. Manual jobs can use the reserve." } },
   })
 
   add("")
@@ -49,6 +60,15 @@ function M.lines(width)
     { label = "Refineries", page = "refinery" },
   })
   add("")
+
+  local idle = production.empty_stations(s)
+  if #idle > 0 then
+    add(pagelib.header(width, "Nothing Queued (" .. #idle .. ")"))
+    pagelib.add_table(lines, width, {
+      { title = "Idle building", w = 23 }, { title = "Repeat status", w = "*" },
+    }, idle)
+    add("")
+  end
 
   local groups = { Chaos = {}, Fantasy = {}, Science = {}, Other = {} }
   for _, rule in ipairs(s.repeat_rules) do

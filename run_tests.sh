@@ -95,6 +95,7 @@ LERA_ROOT=$lera_root "$luajit" tests/crafting_countdown_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/crafting_recipe_inputs_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/crafting_dismantler_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/guild_shaman_test.lua
+LERA_ROOT=$lera_root "$luajit" tests/crafting_scroll_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/guild_viking_gmcp_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/guild_viking_gmcp_vitals_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/guild_viking_gmcp_settlement_test.lua

@@ -15,6 +15,8 @@ pagelib.C = {
   cyan         = "\27[36m",
   bright_cyan  = "\27[96m",
   white        = "\27[37m",
+  bright_white = "\27[97m",
+  gray         = "\27[38;2;165;165;165m",
   dim          = "\27[90m",
   magenta      = "\27[35m",
 }
@@ -24,6 +26,30 @@ pagelib.C = {
 pagelib.REALM_COLOR = {
   Chaos = pagelib.C.red, Fantasy = pagelib.C.magenta, Science = pagelib.C.cyan,
 }
+
+local BUILDING_TYPES = {
+  extractor = { 1, "Extractors", "Extractor" }, refinery = { 2, "Refineries", "Refinery" },
+  producer = { 3, "Producers", "Producer" }, transmuter = { 4, "Transmuters", "Transmuter" },
+  enchanting = { 5, "Enchanting", "Enchanting" }, masterwork = { 6, "Masterwork", "Masterwork" },
+  infrastructure = { 7, "Infrastructure", "Infrastructure" },
+}
+
+function pagelib.building_type_label(kind, plural)
+  local entry = BUILDING_TYPES[kind]
+  return entry and entry[plural and 2 or 3]
+end
+
+function pagelib.building_label(name, types)
+  local kind = pagelib.building_type_label(types[name])
+  return kind and (name .. " (" .. kind .. ")") or name
+end
+
+function pagelib.building_type_less(types, a, b)
+  local ka, kb = BUILDING_TYPES[types[a]], BUILDING_TYPES[types[b]]
+  local ra, rb = ka and ka[1] or 8, kb and kb[1] or 8
+  if ra ~= rb then return ra < rb end
+  return a < b
+end
 
 function pagelib.page_width(width)
   return math.min(width or 106, 106)
@@ -40,7 +66,23 @@ end
 -- Alternating row color for a zebra-striped list: pass the row's 0-based
 -- index. Kept as one function so every page stripes with the same rhythm.
 function pagelib.zebra(i)
-  return (i % 2 == 0) and pagelib.C.white or pagelib.C.dim
+  return (i % 2 == 0) and pagelib.C.bright_white or pagelib.C.gray
+end
+
+function pagelib.recipe_rank_less(a, b)
+  local ar, br = tonumber(a.rank) or math.huge, tonumber(b.rank) or math.huge
+  if ar ~= br then return ar < br end
+  local at, bt = tonumber(a.tier) or math.huge, tonumber(b.tier) or math.huge
+  if at ~= bt then return at < bt end
+  local an, bn = a.name or a.id or "", b.name or b.id or ""
+  if an ~= bn then return an < bn end
+  return (a.id or "") < (b.id or "")
+end
+
+local function table_cell(value, color)
+  local text = tostring(value or "")
+  if not color or text == "" or text:find("\27", 1, true) then return text end
+  return color .. text .. pagelib.RESET
 end
 
 -- Strip SGR escapes and measure what's left. Simpler than the trunc walker
@@ -251,10 +293,10 @@ function pagelib.columns(width, cols, rows)
     end
   end
 
-  local function row_str(cells)
+  local function row_str(cells, color)
     local parts = {}
     for i = 1, n do
-      parts[i] = pagelib.trunc(tostring(cells[i] or ""), widths[i])
+      parts[i] = pagelib.trunc(table_cell(cells[i], color), widths[i])
     end
     local row = table.concat(parts, " ")
     return width < sep_total and pagelib.trunc(row, width) or row
@@ -266,8 +308,10 @@ function pagelib.columns(width, cols, rows)
     header_cells[i] = pagelib.C.dim .. (c.title or "")
   end
   out[1] = row_str(header_cells)
-  for _, r in ipairs(rows) do
-    out[#out + 1] = row_str(r)
+  local stripe = -1
+  for _, row in ipairs(rows) do
+    if not row.continuation then stripe = stripe + 1 end
+    out[#out + 1] = row_str(row, pagelib.zebra(stripe))
   end
   return out, widths
 end
@@ -279,8 +323,16 @@ local function mark_primary(actions, line, button, label, width)
   spans.primary = {
     first = 0, last = math.min(width, pagelib.visible_width(tostring(label))),
     key = button.key, command = button.command, allow_repeat = button.allow_repeat,
-    menu = button.menu, left_menu = button.left_menu,
+    menu = button.menu, left_menu = button.left_menu, hover = button.hover,
   }
+end
+
+local function mark_hover(actions, first, last, buttons)
+  if not buttons or not buttons.hover then return end
+  for line = first, last do
+    actions[line] = actions[line] or {}
+    actions[line].hover = buttons.hover
+  end
 end
 
 -- Append a table with row targets in the first column and buttons in the last.
@@ -292,8 +344,12 @@ function pagelib.add_table(lines, width, spec, rows, actions, buttons)
   if width < fixed + (flexible and 14 or 0) then
     local primary = flexible or 1
     lines[#lines + 1] = pagelib.trunc(pagelib.C.dim .. spec[primary].title .. pagelib.RESET, width)
+    local stripe = -1
     for i, row in ipairs(rows) do
-      lines[#lines + 1] = pagelib.trunc(tostring(row[primary] or "-"), width)
+      local first_line = #lines + 1
+      if not row.continuation then stripe = stripe + 1 end
+      local color = pagelib.zebra(stripe)
+      lines[#lines + 1] = pagelib.trunc(table_cell(row[primary] or "-", color), width)
       local row_buttons = buttons and buttons[i]
       mark_primary(actions, #lines, row_buttons and row_buttons.primary, row[primary], width)
       for col, column in ipairs(spec) do
@@ -303,12 +359,13 @@ function pagelib.add_table(lines, width, spec, rows, actions, buttons)
           if pagelib.visible_width(value) + #column.title + 4 > width then
             value = value:gsub("^%[[^%]]*%] ", "")
           end
-          lines[#lines + 1] = pagelib.trunc("  " .. column.title .. ": " .. value, width)
+          lines[#lines + 1] = pagelib.trunc("  " .. column.title .. ": " .. table_cell(value, color), width)
         end
       end
       if row_buttons and #row_buttons > 0 then
         pagelib.action_row(lines, actions, width, row_buttons)
       end
+      mark_hover(actions, first_line, #lines, row_buttons)
     end
     return
   end
@@ -344,6 +401,7 @@ function pagelib.add_table(lines, width, spec, rows, actions, buttons)
       end
     end
     mark_primary(actions, primary_line, row_buttons and row_buttons.primary, rows[i][1], widths[1])
+    mark_hover(actions, primary_line, #lines, row_buttons)
   end
 end
 
@@ -392,10 +450,10 @@ function pagelib.action_row(lines, actions, width, buttons, detail)
     local label = "[" .. button.label .. "]"
     local last = col + #label
     if last > width then break end
-    row[#row + 1] = pagelib.C.bright_cyan .. label .. pagelib.RESET .. " "
+    row[#row + 1] = (button.color or pagelib.C.bright_cyan) .. label .. pagelib.RESET .. " "
     spans[#spans + 1] = { first = col, last = last, command = button.command,
       page = button.page, menu = button.menu, activate = button.activate,
-      allow_repeat = button.allow_repeat }
+      allow_repeat = button.allow_repeat, hover = button.hover }
     col = last + 1
   end
   lines[#lines + 1] = pagelib.trunc(table.concat(row) .. (detail or ""), width)

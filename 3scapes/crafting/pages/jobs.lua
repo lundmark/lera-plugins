@@ -5,6 +5,7 @@
 -- redrawing while it's open, so this reads live even with no new GMCP frame).
 local pagelib = require("pagelib")
 local production = require("production")
+local recipe_inputs = require("recipe_inputs")
 local state = require("state")
 
 local C = pagelib.C
@@ -57,27 +58,25 @@ local function realm_buildings(s, realm, tiers, queues)
   for name, group in pairs(buildings) do
     -- Owned refinery catalogue entries are not typed production jobs.
     if queues[name] or group.is_production then names[#names + 1] = name end
-    table.sort(group.recipes, function(a, b) return a.recipe.name < b.recipe.name end)
+    table.sort(group.recipes, function(a, b)
+      return pagelib.recipe_rank_less(a.recipe, b.recipe)
+    end)
   end
   table.sort(names)
   return names, buildings
 end
 
-local function draw_attention(lines, actions, width, s, queues, realms)
-  local rows, buttons, idle = {}, {}, {}
+local function draw_attention(lines, actions, width, s)
+  local rows, buttons = {}, {}
   for _, q in ipairs(s.queues) do
     if q.stalled == 1 then
       local missing = q.shortfall and q.shortfall ~= "" and q.shortfall or "materials"
-      rows[#rows + 1] = { q.building or "?", "Missing " .. missing }
+      rows[#rows + 1] = { q.building or "?", C.bright_red .. "Missing " .. missing .. pagelib.RESET }
       buttons[#rows] = { { label = "Inventory", page = "inventory" },
         { label = "Refinery", page = "refinery" } }
     end
   end
-  for _, realm in ipairs(REALMS) do
-    for _, name in ipairs(realms[realm].names) do
-      if not queues[name] then idle[#idle + 1] = name end
-    end
-  end
+  local idle = production.empty_stations(s)
   if #rows == 0 and #idle == 0 then return end
   local function add(line) lines[#lines + 1] = line end
   add(pagelib.header(width, "Needs Attention"))
@@ -88,8 +87,10 @@ local function draw_attention(lines, actions, width, s, queues, realms)
     }, rows, actions, buttons)
   end
   if #idle > 0 then
-    add(pagelib.header(width, "Idle Buildings (" .. #idle .. ")", C.dim))
-    for _, name in ipairs(idle) do add(pagelib.trunc("  " .. name, width)) end
+    add(pagelib.header(width, "Idle Buildings (" .. #idle .. ")"))
+    pagelib.add_table(lines, width, {
+      { title = "Nothing queued", w = 23 }, { title = "Repeat status", w = "*" },
+    }, idle)
   end
   add("")
 end
@@ -159,9 +160,24 @@ local function draw_dismantler(lines, actions, width, s)
   add("")
 end
 
+local function funding_text(build)
+  local global = build.global == 1
+  local unit = global and "tokens" or (build.token or "tier") .. " tokens"
+  if type(build.shortfall) == "number" and build.shortfall >= 0 then
+    if build.shortfall == 0 then return "Funded, waiting to start" end
+    local scope = global and " across realms" or ""
+    return pagelib.fmt_num(build.shortfall) .. " " .. unit .. " left" .. scope
+  end
+  -- Older servers report the base cost without the player's balance.
+  if type(build.need) ~= "number" then return "-" end
+  return "Base cost: " .. pagelib.fmt_num(build.need) .. " " .. unit
+    .. (global and " per realm" or "")
+end
+
 function M.lines(width)
   width = pagelib.page_width(width)
   local s = state.get()
+  local stock = recipe_inputs.stock(s.materials)
   local lines, actions = {}, {}
   local function add(text) lines[#lines + 1] = text end
   local function action(label, command, detail)
@@ -169,15 +185,17 @@ function M.lines(width)
   end
 
   if #s.ready > 0 then
-    add(pagelib.header(width, "Ready to Collect"))
+    add(pagelib.header(width, "Ready to Collect", C.bright_green))
     action("Collect all", "ccollect", #s.ready .. " finished")
-    local rows = {}
+    local rows, details = {}, {}
     for _, item in ipairs(s.ready) do
       rows[#rows + 1] = { item.name or "item", item.quality or "-", pagelib.job_time(item.expires) }
+      details[#rows] = { hover = "A finished item in your crafting outbox. Collect it before its timer "
+        .. "runs out or the MUD reboots. You need room to carry it." }
     end
     pagelib.add_table(lines, width, {
       { title = "Item", w = "*" }, { title = "Quality", w = 10 }, { title = "Expires in", w = 13 },
-    }, rows)
+    }, rows, actions, details)
     add("")
   end
 
@@ -188,16 +206,17 @@ function M.lines(width)
     local names, buildings = realm_buildings(s, realm, tiers, queues)
     realms[realm] = { names = names, buildings = buildings }
   end
-  draw_attention(lines, actions, width, s, queues, realms)
+  draw_attention(lines, actions, width, s)
 
   if #s.builds > 0 then
     local sorted = {}
     for _, b in ipairs(s.builds) do sorted[#sorted + 1] = b end
     table.sort(sorted, function(a, b) return (a.building or "") < (b.building or "") end)
-    add(pagelib.header(width, "Under Construction"))
+    add(pagelib.header(width, "Under Construction", C.bright_cyan))
     local rows = {}
     for _, b in ipairs(sorted) do
-      rows[#rows + 1] = { b.building or "?", b.tier or "-", pagelib.job_time(b.due, b.duration, s.jobs_clock) }
+      rows[#rows + 1] = { pagelib.building_label(b.building or "?", s.building_types),
+        b.tier or "-", pagelib.job_time(b.due, b.duration, s.jobs_clock) }
     end
     pagelib.add_table(lines, width, {
       { title = "Building", w = "*" }, { title = "Target tier", w = 12 }, { title = "Completion", w = 32 },
@@ -212,16 +231,11 @@ function M.lines(width)
     add(pagelib.header(width, "Awaiting Funding"))
     local rows = {}
     for _, b in ipairs(sorted) do
-      local need_desc
-      if b.global == 1 then
-        need_desc = pagelib.fmt_num(b.need or 0) .. " tokens from each realm"
-      else
-        need_desc = pagelib.fmt_num(b.need or 0) .. " " .. (b.token or "") .. " " .. (b.realm or "") .. " tokens"
-      end
-      rows[#rows + 1] = { b.building or "?", b.tier or "-", need_desc }
+      rows[#rows + 1] = { pagelib.building_label(b.building or "?", s.building_types),
+        b.tier or "-", funding_text(b) }
     end
     pagelib.add_table(lines, width, {
-      { title = "Building", w = "*" }, { title = "Target tier", w = 12 }, { title = "Still needed", w = 36 },
+      { title = "Building", w = "*" }, { title = "Target tier", w = 12 }, { title = "Funding", w = 36 },
     }, rows)
     add("")
   end
@@ -270,7 +284,8 @@ function M.lines(width)
     draw_queue(q)
     if q and (q.depth or 0) > 0 and building_arg then
       pagelib.action_row(lines, actions, width, {
-        { label = "Clear queue", menu = { title = name, items = {
+        { label = "Clear queue", hover = "Removes waiting jobs after confirmation. Work already started continues.",
+          menu = { title = name, items = {
           { label = "Keep queued items", value = false },
           { label = "Remove all pending items", value = "cmake cancel " .. building_arg },
         } } },
@@ -280,11 +295,9 @@ function M.lines(width)
     for _, row in ipairs(group.recipes) do
       local recipe = row.recipe
       local base = (recipe.time or 0) > 0 and (math.ceil(recipe.time / 60) .. " min") or "-"
-      local buttons, note = production.actions(s, recipe, q, tier, row.tier)
+      local buttons, note = production.actions(s, recipe, q, tier, row.tier, stock)
       recipe_buttons[#rows + 1] = buttons
-      local name_cell = buttons and buttons.primary and C.bright_cyan .. recipe.name .. pagelib.RESET
-        or recipe.name
-      rows[#rows + 1] = { name_cell, recipe.rank or "-", base, recipe.materials or "-", note }
+      rows[#rows + 1] = { recipe.name, recipe.rank or "-", base, recipe.materials or "-", note }
     end
     if #rows > 0 then
       pagelib.add_table(lines, width, {
