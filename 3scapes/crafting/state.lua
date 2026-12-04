@@ -60,7 +60,7 @@ function M.reset()
 
     skills = {},
 
-    buildings = {}, refineries = {}, build_plans = {},
+    buildings = {}, refineries = {}, build_plans = {}, upgrade_tiers = {}, building_types = {},
 
     builds = {}, pending_builds = {}, masterwork = {}, queues = {}, queue_total = 0, queue_cap = 0, ready = {},
     repeat_rules = {}, dismantler = {}, dismantler_slots = 0, dismantler_queued = 0,
@@ -106,6 +106,16 @@ local function apply_info(m)
   rec.bonus_logistics = num(b.logistics)
   rec.bonus_soul_cap = num(b.soul_cap)
   rec.bonus_soul_gain = num(b.soul_gain)
+  rec.upgrade_tiers = {}
+  if type(m.upgrade_tiers) ~= "table" then return end
+  for _, row in ipairs(m.upgrade_tiers) do
+    if type(row) == "string" then
+      local tier, cost, duration = row:match("^(%d+)|(%d+)|(%d+)$")
+      if tier then
+        rec.upgrade_tiers[tonumber(tier)] = { cost = tonumber(cost), duration = tonumber(duration) }
+      end
+    end
+  end
 end
 
 -- Tokens arrive as 3 separate small per-realm keys ("tokens_chaos",
@@ -260,6 +270,11 @@ local function parse_refinery_row(s)
 end
 
 local function apply_buildings(m)
+  rec.building_types = {}
+  for _, row in ipairs(collect_rows(m, "building_types")) do
+    local name, kind = tostring(row):match("^([^|]+)|(%a+)$")
+    if name then rec.building_types[name] = kind end
+  end
   rec.build_plans = {}
   for _, row in ipairs(collect_rows(m, "buildplans")) do
     local plan = parse_build_plan(row)
