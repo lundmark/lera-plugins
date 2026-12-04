@@ -66,6 +66,7 @@ LERA_ROOT=$lera_root "$luajit" tests/xp_monitor_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/professions_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/deadmans_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/kill_trigger_test.lua
+LERA_ROOT=$lera_root "$luajit" tests/gags_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/old_push_producers_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/mxp_links_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/gmcp_state_test.lua
