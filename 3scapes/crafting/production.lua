@@ -76,22 +76,49 @@ function M.eligibility(recipe, tier, required, skill)
   end
 end
 
+-- What storage lacks for one craft of `inputs`, sorted: "1x Bone Lattice",
+-- and for an "A or B" input no option can cover, "2x Spirit Thread or
+-- Aether Pearl". Single-option inputs claim their stock first; each "or"
+-- input then takes the first option with enough left over.
+function M.missing_inputs(inputs, stock)
+  if recipe_inputs.has_stock(inputs, stock) then return {} end
+  local missing, needed, names = {}, {}, {}
+  for _, input in ipairs(inputs) do
+    local options = input.names or { input.name }
+    if #options == 1 then
+      local key = options[1]:lower()
+      needed[key], names[key] = (needed[key] or 0) + input.qty, options[1]
+    end
+  end
+  for key, qty in pairs(needed) do
+    local short = qty - (stock[key] or 0)
+    if short > 0 then missing[#missing + 1] = short .. "x " .. names[key] end
+  end
+  for _, input in ipairs(inputs) do
+    local options = input.names or { input.name }
+    if #options > 1 then
+      local covered = false
+      for _, name in ipairs(options) do
+        local key = name:lower()
+        if (needed[key] or 0) + input.qty <= (stock[key] or 0) then
+          needed[key], covered = (needed[key] or 0) + input.qty, true
+          break
+        end
+      end
+      if not covered then missing[#missing + 1] = input.qty .. "x " .. table.concat(options, " or ") end
+    end
+  end
+  table.sort(missing)
+  return missing
+end
+
 function M.recipe_hover(recipe, stock, blocked)
   local details = {}
   if recipe.materials and recipe.materials ~= "" then
     details[#details + 1] = "Per craft: " .. recipe.materials .. "."
     local inputs = recipe_inputs.parse(recipe.materials)
     if inputs and stock then
-      local missing, needed = {}, {}
-      for _, input in ipairs(inputs) do
-        local key = input.name:lower()
-        needed[key] = { name = input.name, qty = input.qty + (needed[key] and needed[key].qty or 0) }
-      end
-      for key, input in pairs(needed) do
-        local short = input.qty - (stock[key] or 0)
-        if short > 0 then missing[#missing + 1] = short .. "x " .. input.name end
-      end
-      table.sort(missing)
+      local missing = M.missing_inputs(inputs, stock)
       if #missing > 0 then details[#details + 1] = "Missing from storage: " .. table.concat(missing, ", ") end
     end
   end

@@ -702,3 +702,19 @@ window.on_pointer({ kind = "move", x = 0, y = recipe_y, inside = true })
 render(106, 40)
 assert(visible("Missing from storage: 1x Bone Lattice"), "recipe must show missing ingredients from actual stock")
 print("Crafting hotspot tooltips show control effects, blockers, and item sources: PASS")
+
+-- "A or B" inputs: any one option covers the input (#98's input.names).
+do
+  local production = require("production")
+  local recipe = { materials = "2x Spirit Thread or Aether Pearl, 1x Bone Lattice" }
+  local covered = production.recipe_hover(recipe, { ["aether pearl"] = 2, ["bone lattice"] = 1 })
+  assert(not covered:find("Missing", 1, true), "the second option in stock still counted as missing")
+  local short = production.recipe_hover(recipe, { ["aether pearl"] = 1, ["spirit thread"] = 1 })
+  assert(short:find("Missing from storage: 1x Bone Lattice, 2x Spirit Thread or Aether Pearl", 1, true),
+    "an input no option covers must name every option: " .. short)
+  -- Two inputs sharing an option: one pearl stack cannot pay both.
+  local shared = { materials = "1x Aether Pearl, 1x Spirit Thread or Aether Pearl" }
+  local both = production.recipe_hover(shared, { ["aether pearl"] = 1 })
+  assert(both:find("Missing from storage: 1x Spirit Thread or Aether Pearl", 1, true), both)
+end
+print("Recipe hover checks every option of an 'A or B' input: PASS")
