@@ -73,7 +73,7 @@ local function add_grade_rows(rows, material, width)
   if type(material.grades) ~= "string" or material.grades == "" then
     -- Older servers send only the quality text ("2 good, superior").
     if material.quality and material.quality ~= "" then
-      rows[#rows + 1] = { "  " .. quality_spread(material.quality), "", "" }
+      rows[#rows + 1] = { "  " .. quality_spread(material.quality), "", "", continuation = true }
     end
     return
   end

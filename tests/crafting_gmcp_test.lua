@@ -562,6 +562,10 @@ for _, width in ipairs({ 48, 106 }) do
   assert(body:find("2 " .. C.bright_green .. "good" .. reset .. ", " .. C.bright_cyan .. "superior" .. reset, 1, true))
   assert(body:find(C.magenta .. "legendary" .. reset, 1, true))
 end
+-- The quality line belongs to its material: the next material takes the
+-- other stripe colour.
+assert(table.concat(inventory.lines(106), "\n"):find(C.gray .. "Flesh Pulp", 1, true),
+  "a quality line must not use up a stripe")
 print("Inventory color codes material types and individual quality labels: PASS")
 protocol.reset_connection()
 local first = { building = "Grand Forge", name = "Star Silver Axe", production = 1 }
