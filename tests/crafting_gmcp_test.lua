@@ -50,7 +50,14 @@ local function rect(x, y, w, h)
     w = function() return w end, h = function() return h end }
 end
 local drawn = {}
-ui = { rect = rect, dirty = function() end, text_ansi = function(area, text)
+local hover_box
+ui = { rect = rect, dirty = function() end,
+  fill = function(_, char, bg, fg)
+    assert(char == " " and type(bg) == "number" and type(fg) == "number",
+      "desktop ui.fill requires explicit background and foreground palette indices")
+  end,
+  box = function(area, style) hover_box = { area = area, style = style } end,
+  text_ansi = function(area, text)
   drawn[area:y()] = text:gsub("\27%[[%d;]*m", "")
 end }
 
@@ -268,6 +275,7 @@ assert(mirror and mirror.orders[1].id == 1 and mirror.scroll_outbox[1] == "Mana 
   and #mirror.auctions == 0, "the complete Market batch is applied, unsent lists empty")
 print("Crafting Market batches: PASS")
 
+
 -- Every tab must fit both a desktop popup and a narrow pane.
 state.apply("State", {
   stock_used = 120, stock_cap = 200, souls = 30, soul_cap = 60,
@@ -383,19 +391,27 @@ local frozen = table.concat(jobs.lines(106), "\n")
 assert(frozen:find("50%", 1, true), "paused job bar advanced")
 print("All crafting tabs fit and timed job progress uses original duration: PASS")
 
--- Structures plans arrive as separate chunks alongside, not in place of, owned tiers.
+-- Structures chunks can span multiple codec pages under the same key.
 protocol.reset_connection()
 assert(protocol.on_gmcp("Craft.Structures", { bldgs = { "Grand Forge|2" } }))
-assert(protocol.on_gmcp("Craft.Structures", { buildplans = {
+assert(protocol.on_gmcp("Craft.Structures", { full = 1, page = 1, pages = 2, buildplans = {
+  "Rift Drills|Chaos|||400|cracked|3600",
+} }))
+assert(#state.get().build_plans == 0, "partial Structures run was shown")
+assert(protocol.on_gmcp("Craft.Structures", { full = 1, page = 2, pages = 2, buildplans = {
   "Grand Forge|Fantasy|||400|worn|3600",
   "Soul Well|Global|||400|each realm|3600",
   "Bone Forge|Chaos|Boneworks|soulsmithing|400|cracked|3600",
+  "Rift Foundry|Chaos|Rift Drills||400|cracked|3600",
 } }))
 assert(protocol.on_gmcp("Craft.Structures", { buildplans_1 = {
   "Gem Atelier|Fantasy|||400|worn|3600",
   "Weaver's Hall|Fantasy|||400|worn|3600",
 } }))
-assert(#state.get().buildings == 1 and #state.get().build_plans == 5)
+assert(#state.get().buildings == 1 and #state.get().build_plans == 7)
+assert(protocol.on_gmcp("Craft.Structures", { page = 1, pages = 3, buildplans = {} }))
+assert(protocol.on_gmcp("Craft.Structures", { page = 3, pages = 3, buildplans = {} }))
+assert(#state.get().build_plans == 7, "incomplete refresh replaced the building plans")
 state.apply("Jobs", {
   pending_builds = { { building = "Gem Atelier", tier = 1 } },
   builds = { { building = "Weaver's Hall", tier = 1, due = 1100, duration = 60 } },
@@ -404,6 +420,10 @@ window.set_page("buildings")
 render(106, 44)
 assert(visible("Under construction") and visible("Awaiting funding"))
 assert(visible("Build Boneworks first") and visible("400 each realm"))
+assert(visible("Build Rift Drills first"))
+assert(click(button("Rift Drills")))
+choose("Queue Tier 1 construction")
+assert(sent[#sent] == "cbuild construct Rift Drills confirm")
 before = #sent
 assert(click(button("Soul Well")))
 assert(#sent == before, "clicking a building spent tokens before confirmation")
@@ -413,15 +433,49 @@ assert(sent[#sent] == "cbuild construct Soul Well confirm")
 assert(click(button("Bone Forge")) and #menu.items == 1)
 choose("View cost and requirements")
 assert(sent[#sent] == "cbuild construct Bone Forge")
-assert(not click(button("Grand Forge")))
+assert(click(button("Grand Forge")) and #menu.items == 1)
+choose("View cost and token breakdown")
+assert(sent[#sent] == "cbuild build Grand Forge")
 assert(not click(button("Gem Atelier")))
 assert(not click(button("Weaver's Hall")))
 render(48, 50)
 assert(click(button("Soul Well")), "compact view lost construction menu")
 state.reset()
-state.apply("Buildings", { buildplans = { "Soul Well|Global|||400|each realm|3600" } })
+state.apply("Buildings", {
+  buildplans = { "Soul Well|Global|||400|each realm|3600" },
+  building_help_1 = { "Soul Well|infrastructure|Soul fuel storage for refineries" },
+})
 render()
 assert(visible("Unbuilt Buildings") and click(button("Soul Well")), "empty account could not build")
+local _, well_row = button("Soul Well")
+before = #sent
+window.on_pointer({ x = 0, y = well_row, kind = "move", inside = true })
+render()
+assert(visible("Soul fuel storage for refineries") and visible("50 soul capacity"),
+  "hover should show the building description and what its tier adds")
+assert(hover_box.style == "single" and hover_box.area:x() == 1
+  and hover_box.area:y() == well_row + 1, "building tooltip is not beside the pointer")
+window.on_pointer({ x = 88, y = well_row, kind = "move", inside = true })
+render()
+assert(hover_box.area:x() + hover_box.area:w() == 88,
+  "building tooltip did not flip left at the right edge")
+assert(#sent == before, "hover sent a game command")
+window.on_pointer({ x = 0, y = 0, kind = "move", inside = true })
+render()
+assert(not visible("50 soul capacity"), "moving off the building left its tooltip behind")
+state.apply("Info", { upgrade_tiers = { "2|800|7200" } })
+state.apply("Buildings", {
+  buildplans = { "Fleshworks|Chaos|||400|cracked|3600" },
+  bldgs = { "Fleshworks|1" },
+  building_help = { "Fleshworks|refinery|Organic Chaos refinery" },
+  refineries = { "Fleshworks|3|Blood Resin|0|1|2|23" },
+})
+render()
+local _, refinery_row = button("Fleshworks")
+window.on_pointer({ x = 0, y = refinery_row, kind = "move", inside = true })
+render()
+assert(visible("Blood Resin (R23)") and visible("800 T2 tokens in Chaos"),
+  "next tier tooltip should show the newly available stage and quote")
 print("Unbuilt building catalogue and construction actions: PASS")
 
 state.reset()
@@ -443,3 +497,224 @@ for _, width in ipairs({ 48, 106 }) do
   assert(body:find(C.magenta .. "legendary" .. reset, 1, true))
 end
 print("Inventory color codes material types and individual quality labels: PASS")
+protocol.reset_connection()
+local first = { building = "Grand Forge", name = "Star Silver Axe", production = 1 }
+local second = { building = "Grand Forge", name = "Star Silver Sword", production = 1 }
+assert(protocol.on_gmcp("Craft.Recipes", { full = 1, page = 1, pages = 2,
+  catalogue_fantasy = { first }, known_fantasy = { first } }))
+assert(protocol.on_gmcp("Craft.Structures", { full = 1, page = 1, pages = 2,
+  bldgs = { "Grand Forge|2" } }))
+assert(protocol.on_gmcp("Craft.Recipes", { full = 1, page = 2, pages = 2,
+  catalogue_fantasy = { second } }))
+assert(protocol.on_gmcp("Craft.Structures", { full = 1, page = 2, pages = 2,
+  bldgs = { "Bone Forge|1" } }))
+assert(#state.get().recipes_catalogue.fantasy == 2 and #state.get().recipes_known.fantasy == 1)
+assert(#state.get().buildings == 2, "interleaved pages lost building rows")
+
+state.apply("Jobs", { pending_builds = {
+  { building = "Bone Forge", tier = 1, token = "cracked", need = 400, shortfall = 27 },
+  { building = "Soul Well", tier = 1, global = 1, need = 400, shortfall = 720 },
+  { building = "Logistics Depot", tier = 1, global = 1, need = 400 },
+  { building = "Grand Forge", tier = 2, token = "weathered", need = 800, shortfall = 0 },
+} })
+local funding = table.concat(jobs.lines(106), "\n")
+assert(funding:find("27 cracked tokens left", 1, true))
+assert(funding:find("720 tokens left across realms", 1, true))
+assert(funding:find("Base cost: 400 tokens per realm", 1, true))
+assert(funding:find("Funded, waiting to start", 1, true))
+print("Paged recipes and pending construction funding: PASS")
+
+state.reset()
+state.apply("Info", { upgrade_tiers = { "2|760|7200", "3|1520|14400" } })
+state.apply("Buildings", {
+  bldgs = { "Grand Forge|2", "Soul Well|1", "Rift Drills|5", "Bone Forge|1" },
+  buildplans = {
+    "Grand Forge|Fantasy|||380|worn|3600",
+    "Soul Well|Global|||380|each realm|3600",
+    "Rift Drills|Chaos|||380|cracked|3600",
+    "Bone Forge|Chaos|||380|cracked|3600",
+  },
+})
+state.apply("Jobs", { pending_builds = { { building = "Bone Forge", tier = 2 } } })
+window.set_page("buildings")
+render(106, 44)
+before = #sent
+assert(click(button("Grand Forge")) and #sent == before)
+assert(menu.title:find("1,520 T3 tokens (Fantasy) | 4h 00m", 1, true))
+choose("Queue Tier 3 upgrade")
+assert(sent[#sent] == "cbuild upgrade-to 3 Grand Forge confirm")
+assert(click(button("Soul Well")))
+assert(menu.title:find("760 T2 tokens per realm", 1, true))
+assert(not click(button("Rift Drills")), "maxed building offered an upgrade")
+assert(not click(button("Bone Forge")), "pending building offered an upgrade")
+print("Owned-building upgrade menus and targeted confirmation: PASS")
+
+state.reset()
+state.apply("Buildings", {
+  bldgs = { "Blight Farms|1", "Crystal Mines|2", "Biolabs|1", "Unknown Station|1" },
+  buildplans = {
+    "Soul Well|Global|||400|each realm|3600",
+    "Crystal Mines|Fantasy|||400|worn|3600",
+    "Biolabs|Science|||400|cracked|3600",
+    "Blight Farms|Chaos|||400|cracked|3600",
+    "Bone Forge|Chaos|||400|cracked|3600",
+  },
+})
+state.apply("Jobs", {
+  pending_builds = { { building = "Crystal Mines", tier = 3 } },
+  builds = { { building = "Soul Well", tier = 1, due = 1100, duration = 60 } },
+})
+render(106, 55)
+local chaos_pos = select(2, button("Blight Farms"))
+local fantasy_pos = select(2, button("Crystal Mines"))
+local science_pos = select(2, button("Biolabs"))
+local global_pos = select(2, button("Soul Well"))
+local other_pos = select(2, button("Unknown Station"))
+local unbuilt_pos = select(2, button("Unbuilt Buildings"))
+assert(chaos_pos < fantasy_pos and fantasy_pos < science_pos and science_pos < global_pos
+  and global_pos < other_pos and other_pos < unbuilt_pos, "building realm order is wrong")
+assert(drawn[chaos_pos - 2]:match("^Chaos ") and drawn[fantasy_pos - 2]:match("^Fantasy ")
+  and drawn[science_pos - 2]:match("^Science ") and drawn[global_pos - 2]:match("^Global ")
+  and drawn[other_pos - 2]:match("^Other "), "each group needs its realm heading")
+assert(drawn[fantasy_pos]:find("Awaiting funding", 1, true))
+assert(drawn[global_pos]:find("Under construction", 1, true))
+assert(select(2, button("Bone Forge")) > unbuilt_pos)
+print("Built, pending, and active construction grouped by realm: PASS")
+
+assert(protocol.on_gmcp("Craft.Structures", { buildplans = {
+  "Blight Farms|Chaos|||400|cracked|3600", "Fleshworks|Chaos|||400|cracked|3600",
+  "Bone Forge|Chaos|||400|cracked|3600", "Ossuary Crucible|Chaos|||400|cracked|3600",
+}, bldgs = { "Fleshworks|1", "Blight Farms|1" } }))
+assert(protocol.on_gmcp("Craft.Structures", { building_types = {
+  "Blight Farms|extractor", "Fleshworks|refinery",
+} }))
+assert(protocol.on_gmcp("Craft.Structures", { building_types_1 = {
+  "Bone Forge|producer", "Ossuary Crucible|transmuter",
+} }))
+state.apply("Jobs", { builds = {{ building = "Fleshworks", tier = 2, due = 1100, duration = 60 }} })
+render(106, 55)
+local extractors = select(2, button("Extractors"))
+local refiners = select(2, button("Refineries"))
+local producers = select(2, button("Producers"))
+assert(extractors < select(2, button("Blight Farms")) and refiners < select(2, button("Fleshworks")))
+assert(producers < select(2, button("Bone Forge")) and visible("Transmuters"))
+assert(click(button("Bone Forge")), "subheading displaced the Build action")
+assert(menu.title:find("Bone Forge", 1, true))
+window.set_page("jobs")
+render(106, 55)
+assert(visible("Fleshworks (Refinery)"))
+state.apply("Recipes", { catalogue_chaos = {{ building = "Bone Forge", name = "Void Iron Axe" }} })
+recipes.search("")
+window.set_page("recipes")
+render(106, 55)
+assert(visible("Bone Forge (Producer)"))
+print("Building types render in Buildings, Production, and Recipes: PASS")
+
+state.reset()
+protocol.reset_connection()
+protocol.on_gmcp("Craft.Reference", {
+  reference_1_1_4_b = { "fleshworks|The Fleshworks refines organic " },
+})
+protocol.on_gmcp("Craft.Reference", {
+  reference_1_2_4_b = { "fleshworks|Chaos materials." },
+})
+protocol.on_gmcp("Craft.Reference", {
+  reference_1_3_4_s = { "woodwork|Sacred Groves give ancient timber and silver sap." },
+})
+assert(not next(state.get().building_reference), "partial help should stay unpublished")
+protocol.on_gmcp("Craft.Reference", { reference_1_4_4_l = {} })
+state.apply("Buildings", { buildplans = { "Fleshworks|Chaos|||400|cracked|3600" } })
+window.set_page("buildings")
+render()
+local _, help_building = button("Fleshworks")
+window.on_pointer({ x = 0, y = help_building, kind = "move", inside = true })
+render()
+assert(visible("The Fleshworks refines organic Chaos materials."))
+
+state.apply("Skills", { skills_0 = { woodwork = { rank = 2, unlocked = 1 } } })
+window.set_page("skills")
+render()
+local _, help_skill = button("Woodwork")
+window.on_pointer({ x = 0, y = help_skill, kind = "move", inside = true })
+render()
+assert(visible("Sacred Groves give ancient timber and silver sap."))
+print("Building and skill tooltips use chelp reference text: PASS")
+
+assert(protocol.on_gmcp("Craft.Recipes", { known_chaos = {{ name = "Old base" }} }))
+assert(protocol.on_gmcp("Craft.Recipes", { known_chaos_1 = {{ name = "Old tail" }} }))
+assert(protocol.on_gmcp("Craft.Recipes", { known_chaos = {{ name = "New base" }} }))
+assert(protocol.on_gmcp("Craft.Recipes", { known_fantasy = {{ name = "Fantasy recipe" }} }))
+assert(protocol.on_gmcp("Craft.Recipes", { recipe_chunk_counts = {
+  "known_chaos|1", "known_fantasy|1",
+} }))
+assert(#state.get().recipes_known.chaos == 1 and state.get().recipes_known.chaos[1].name == "New base")
+assert(protocol.on_gmcp("Craft.Recipes", { recipe_chunk_counts = { "known_chaos|0" } }))
+assert(#state.get().recipes_known.chaos == 0 and #state.get().recipes_known.fantasy == 1)
+print("Crafting recipe refresh removes old chunks: PASS")
+
+state.reset()
+state.apply("Buildings", {
+  buildplans = { "Fleshworks|Chaos|||400|cracked|3600" },
+  refinery_skills = { "Fleshworks|butchery" },
+  refineries = {
+    "Fleshworks|1|Flesh Pulp|100|1|2|1",
+    "Fleshworks|2|Bone Lattice|0|1|2|12",
+    "Fleshworks|3|Blood Resin|0|1|2|23",
+  },
+})
+state.apply("Skills", { skills_0 = { butchery = { rank = 12, unlocked = 1 } } })
+window.set_page("refinery")
+render(106, 40)
+local plus_x, plus_y = button("[+5]")
+local before_hover = #sent
+window.on_pointer({ kind = "move", x = plus_x, y = plus_y, inside = true })
+render(106, 40)
+assert(visible("Bone Lattice: 0% to 5%."), "plus tooltip must show the amount applied")
+assert(visible("Moves 5 percentage points from stage 1."), "plus tooltip must explain where it comes from")
+assert(#sent == before_hover, "hover must not allocate anything")
+local minus_x, minus_y = button("[-5]")
+window.on_pointer({ kind = "move", x = minus_x, y = minus_y, inside = true })
+render(106, 40)
+assert(visible("Flesh Pulp: 100% to 95%."), "minus tooltip must show the amount applied")
+window.on_pointer({ kind = "move", x = 0, y = 0, inside = true })
+render(106, 40)
+local _, locked_y = button("Blood Resin")
+window.on_pointer({ kind = "move", x = 0, y = locked_y, inside = true })
+render(106, 40)
+assert(visible("Upgrade Fleshworks to tier 2"), "locked tooltip must show the required building tier")
+
+state.apply("State", { materials = { { name = "Bone Lattice", qty = 1, realm = "Chaos" } } })
+state.apply("Recipes", { known_chaos = {
+  { id = "prod-armour", name = "Bone Coat", material = "", materials = "2x Bone Lattice",
+    building = "Flesh Atelier" },
+} })
+window.set_page("inventory")
+render(106, 40)
+local _, mat_y = button("Bone Lattice")
+window.on_pointer({ kind = "move", x = 0, y = mat_y, inside = true })
+render(106, 40)
+assert(visible("Produced at Fleshworks stage 2.") and visible("Used by: Bone Coat."))
+recipes.search("")
+window.set_page("recipes")
+render(106, 40)
+local _, recipe_y = button("Bone Coat")
+window.on_pointer({ kind = "move", x = 0, y = recipe_y, inside = true })
+render(106, 40)
+assert(visible("Missing from storage: 1x Bone Lattice"), "recipe must show missing ingredients from actual stock")
+print("Crafting hotspot tooltips show control effects, blockers, and item sources: PASS")
+
+-- "A or B" inputs: any one option covers the input (#98's input.names).
+do
+  local production = require("production")
+  local recipe = { materials = "2x Spirit Thread or Aether Pearl, 1x Bone Lattice" }
+  local covered = production.recipe_hover(recipe, { ["aether pearl"] = 2, ["bone lattice"] = 1 })
+  assert(not covered:find("Missing", 1, true), "the second option in stock still counted as missing")
+  local short = production.recipe_hover(recipe, { ["aether pearl"] = 1, ["spirit thread"] = 1 })
+  assert(short:find("Missing from storage: 1x Bone Lattice, 2x Spirit Thread or Aether Pearl", 1, true),
+    "an input no option covers must name every option: " .. short)
+  -- Two inputs sharing an option: one pearl stack cannot pay both.
+  local shared = { materials = "1x Aether Pearl, 1x Spirit Thread or Aether Pearl" }
+  local both = production.recipe_hover(shared, { ["aether pearl"] = 1 })
+  assert(both:find("Missing from storage: 1x Spirit Thread or Aether Pearl", 1, true), both)
+end
+print("Recipe hover checks every option of an 'A or B' input: PASS")
