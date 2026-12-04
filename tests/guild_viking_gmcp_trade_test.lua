@@ -136,6 +136,24 @@ check("job escort", S.trade_queue[1].escort == 3 and S.trade_queue[2].escort == 
 check("job legs kept in seq order", #S.trade_queue[1].legs == 2
       and S.trade_queue[1].legs[2].good == "fur")
 -- Missing details invalidate freshness and retain the last complete routes.
+local legacy = require("trade_queue").legacy
+local complete_queue = S.trade_queue
+for _, bad_job in ipairs({ {}, { job = 0 / 0 } }) do
+  local ok = pcall(legacy, {
+    queue = { { job = 7, escort = 1 } },
+    queue_legs = { { job = bad_job.job, seq = 1, good = "ore" } },
+  })
+  check("nil/NaN leg jobs do not raise or replace the last complete queue",
+        ok and S.trade_queue == complete_queue and not S.trade_queue_complete
+        and S.trade_queue_count == 1)
+  ok = pcall(legacy, {
+    queue = { bad_job },
+    queue_legs = { { job = 7, seq = 1, good = "ore" } },
+  })
+  check("nil/NaN queue jobs have no legs and retain the last complete queue",
+        ok and S.trade_queue == complete_queue and not S.trade_queue_complete
+        and S.trade_queue_count == 1)
+end
 trade({ queue = { { job = 7, escort = 1 } }, queue_legs = {} })
 check("missing legs retain the last complete queue", #S.trade_queue == 2
       and not S.trade_queue_complete and S.trade_queue_count == 1)

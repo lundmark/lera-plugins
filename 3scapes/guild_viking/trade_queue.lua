@@ -14,7 +14,7 @@ function M.legacy(parts)
   if S.trade_queue_stream then return end -- never mix two transports/generations
   local jobs, rows, grouped = {}, {}, {}
   for _, leg in ipairs(parts.queue_legs or {}) do
-    if type(leg) == "table" then
+    if type(leg) == "table" and leg.job ~= nil and leg.job == leg.job then
       grouped[leg.job] = grouped[leg.job] or {}
       grouped[leg.job][#grouped[leg.job] + 1] = leg
     end
@@ -29,7 +29,7 @@ function M.legacy(parts)
     return -- missing details cannot erase the last complete display
   end
   for _, job in ipairs(jobs) do
-    local source = grouped[job.job] or {}
+    local source = (job.job ~= nil and job.job == job.job and grouped[job.job]) or {}
     table.sort(source, function(a, b) return (a.seq or 0) < (b.seq or 0) end)
     local legs = {}
     for _, leg in ipairs(source) do

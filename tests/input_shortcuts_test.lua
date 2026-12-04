@@ -156,28 +156,32 @@ local parse = speedwalk.parse
 speedwalk.parse = function() return nil, "no frame arena" end
 check(walk("#2n") == "#2n")
 speedwalk.parse = parse
-run("#999n", table.concat((function()
-  local t = {}; for i = 1, 255 do t[i] = "north" end; return t
-end)(), "|"))
+local stop_message = "[input_shortcuts] Expansion exceeds 100 commands."
+run("#999n", "")
+check(messages[#messages] == stop_message)
 sent, executions = {}, 0
-mud.execute("#" .. string.rep("n", 1024))
-check(#sent == 1024)
-run("#" .. string.rep("n", 1025), "")
-check(messages[#messages]:find("1024", 1, true))
-run(string.rep("look;", 1025), "")
+mud.execute("#" .. string.rep("n", 100))
+check(#sent == 100 and executions == 101)
+run("#" .. string.rep("n", 101), "")
+check(messages[#messages] == stop_message)
+sent, executions = {}, 0
+mud.execute(string.rep("look;", 100))
+check(#sent == 100 and executions == 101)
+run(string.rep("look;", 101), "")
+check(messages[#messages] == stop_message)
 -- Shared budget counts intermediate dispatches too; no second oversized walk.
 sent, executions = {}, 0
-mud.execute("look;#" .. string.rep("n", 1022))
-check(#sent == 1023 and executions == 1025)
-run("look;#" .. string.rep("n", 1023), "look")
-check(messages[#messages]:find("1024", 1, true))
+mud.execute("look;#" .. string.rep("n", 98))
+check(#sent == 99 and executions == 101)
+run("look;#" .. string.rep("n", 99), "look")
+check(messages[#messages] == stop_message)
 sent, executions = {}, 0
-mud.execute("#" .. string.rep("n", 600) .. ";#" .. string.rep("n", 600))
-check(#sent == 600 and messages[#messages]:find("1024", 1, true))
+mud.execute("#" .. string.rep("n", 60) .. ";#" .. string.rep("n", 60))
+check(#sent == 60 and messages[#messages] == stop_message)
 sent, executions = {}, 0
-mud.execute("#" .. string.rep("n", 600) .. string.rep(";look", 500))
-check(#sent == 1023 and executions == 1025)
-check(messages[#messages]:find("1024", 1, true))
+mud.execute("#" .. string.rep("n", 60) .. string.rep(";look", 50))
+check(#sent == 99 and executions == 101)
+check(messages[#messages] == stop_message)
 -- Another alias can feed a walk back into itself. Depth and budget survive it.
 intercept = function(text)
   if text == "loop" then mud.execute("#(loop)"); return true end

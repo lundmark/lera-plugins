@@ -4,7 +4,7 @@ local command = require("command")
 
 local settings = { stack = false, separator = ";", walk = false, prefix = "#" }
 local command_id
-local limit = 1024
+local limit = 100
 local directions = {
   n = "north", s = "south", e = "east", w = "west", u = "up", d = "down",
   ne = "northeast", nw = "northwest", se = "southeast", sw = "southwest",

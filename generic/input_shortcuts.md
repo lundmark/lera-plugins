@@ -43,7 +43,7 @@ separators use a one-call passthrough marker so this plugin cannot recursively
 split them. A literal part claimed by this plugin returns its exact text to the
 input filters; later aliases do not run for that part.
 
-Each expansion allows at most 1,024 plugin dispatches and nesting depth 8,
+Each expansion allows at most 100 plugin dispatches and nesting depth 8,
 shared across stacks, walks, and synchronous alias re-entry. Intermediate stack
 parts count toward the dispatch budget too. An oversized outermost batch is rejected
 before it is emitted; a limit reached in nested expansion stops the remaining
