@@ -87,6 +87,17 @@ bind = {
 local chat = require("chat_monitor")
 chat.on_load()
 
+check("legacy party history letters render in UTF-8",
+  chat.on_line("12:00:example[Example's party]: Example: \229\228\246 test")
+    == "12:00:example[Example's party]: Example: åäö test")
+check("ASCII and valid UTF-8 pass through unchanged",
+  chat.on_line("plain text") == true and chat.on_line("åäö — 雪 😀") == true)
+check("legacy bytes coexist with UTF-8 and ANSI",
+  chat.on_line("\027[33må\228ö — 😀\027[0m")
+    == "\027[33måäö — 😀\027[0m")
+check("control bytes are not converted",
+  chat.on_line("\155[0m") == true and chat.on_line("\155\246") == "\155ö")
+
 local function send_chat(sender, text)
   mip_handlers["CAA"]("k", "CAA", "gossip~Gossip~" .. sender .. "~" .. text)
 end

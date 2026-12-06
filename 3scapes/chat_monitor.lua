@@ -13,6 +13,44 @@ M.name = "chat_monitor"
 M.version = "1.3"
 M.priority = 50  -- Run before most plugins
 
+local function utf8_length(text, i, b)
+  if b < 194 or b > 244 then return 1 end
+  local n = b < 224 and 2 or (b < 240 and 3 or 4)
+  if i + n - 1 > #text then return 1 end
+  for j = 1, n - 1 do
+    local c = text:byte(i + j)
+    if c < 128 or c > 191 then return 1 end
+  end
+  local second = text:byte(i + 1)
+  if (b == 224 and second < 160) or (b == 237 and second > 159)
+    or (b == 240 and second < 144) or (b == 244 and second > 143) then
+    return 1
+  end
+  return n
+end
+
+-- 3Scapes Telnet output can include Latin-1 text in party history. Repair
+-- printable legacy bytes only after a full line arrives. Keep valid UTF-8,
+-- terminal control bytes and the original bytes in session captures.
+function M.on_line(line)
+  local i = line:find("[\128-\255]")
+  local parts, start = nil, 1
+  while i do
+    local b = line:byte(i)
+    local n = utf8_length(line, i, b)
+    if n == 1 and b >= 160 then
+      parts = parts or {}
+      parts[#parts + 1] = line:sub(start, i - 1)
+      parts[#parts + 1] = string.char(192 + math.floor(b / 64), 128 + b % 64)
+      start = i + 1
+    end
+    i = line:find("[\128-\255]", i + n)
+  end
+  if not parts then return true end -- Lera keeps the original line.
+  parts[#parts + 1] = line:sub(start)
+  return table.concat(parts)
+end
+
 local wm = require("wm")
 -- URL detection/highlighting, inlined from Lera core's
 -- scripts/default/url_links.lua (which wm.lua uses for the window manager's
@@ -23,8 +61,8 @@ local wm = require("wm")
 -- directory (root_off == 0), so require("url_links") raised "plugin module is
 -- not allowed" and took chat_monitor down at load.
 --
--- Kept byte-identical to core's implementation apart from the local name, so
--- the two can be diffed. If core's copy changes, re-sync this one.
+-- Keep this in sync with core's implementation. The UTF-8 length check is
+-- shared with the 3Scapes text compatibility hook above.
 local url_links = {}
 
 -- Lera's cell renderer uses one cell per UTF-8 codepoint (not wcwidth).
@@ -37,21 +75,7 @@ function url_links.cells(text)
       i = i + #escape
     else
       local b = text:byte(i)
-      local n = 1
-      if b >= 194 and b <= 244 then
-        local candidate = b < 224 and 2 or (b < 240 and 3 or 4)
-        local valid = i + candidate - 1 <= #text
-        for j = 1, candidate - 1 do
-          local c = text:byte(i+j) or 0
-          valid = valid and c >= 128 and c <= 191
-        end
-        local second = text:byte(i+1) or 0
-        if b == 224 then valid = valid and second >= 160 end
-        if b == 237 then valid = valid and second <= 159 end
-        if b == 240 then valid = valid and second >= 144 end
-        if b == 244 then valid = valid and second <= 143 end
-        if valid then n = candidate end
-      end
+      local n = utf8_length(text, i, b)
       local cell = { first = i, last = i+n-1, col = col }
       -- Controls delimit candidates but occupy no rendered cells.
       plain[#plain+1] = text:sub(i, i+n-1)
