@@ -107,7 +107,9 @@ require('commands')
 --------------------------------------------------------------------------------
 local wm = require("wm")
 
-wm.set_layout(wm.layouts.four_panel)
+-- Layouts (/layout, alt+1..5, and remembered choice) come from Lera's layouts
+-- module; this requires a Lera release that ships scripts/default/layouts.lua.
+require("layouts").setup({ preset = "3scapes", wm = wm, default = "four_panel" })
 wm.show_status(false)
 
 -- Assign plugins to window slots
@@ -157,21 +159,6 @@ wm.init()
 --------------------------------------------------------------------------------
 -- Keybindings
 --------------------------------------------------------------------------------
-bind.add("alt+1", function()
-  wm.set_layout(wm.layouts.four_panel)
-  print("[Layout] Four panel")
-end)
-
-bind.add("alt+2", function()
-  wm.set_layout(wm.layouts.simple)
-  print("[Layout] Simple")
-end)
-
-bind.add("alt+3", function()
-  wm.set_layout(wm.layouts.map_top)
-  print("[Layout] Map top")
-end)
-
 -- Scroll the chat pane (ctrl+y up, ctrl+n down; works in GUI, kitty
 -- terminals, and legacy TTYs). The output pane keeps PageUp/PageDown, and in
 -- GUI mode the mouse wheel scrolls whichever pane is under the cursor.
