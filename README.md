@@ -546,8 +546,8 @@ events or payloads for a plugin to consume.
 | `guild_druid` | `/dauto`, `/resetgxp` | Druid guild utilities |
 | `guild_viking` | `/vik`, `resetvikxp` | Vikings guild: guild state over MIP and GMCP (`Guild.Settlement` keys only so far; see guild sources below), a 12-page tab-bar pane (`/vik <page>` or `/vik page <key>`), popup board overlays (`/vik map\|sea\|voyage\|cityplan\|war`), detached-page parity (`/vik pop <page>`), map pathfinding with point-of-interest travel and mission/errand dispatch (always available, no setting), and three client-side automations (auto-trade, auto-raid, auto-voyage; see below), which ship off by default |
 | `kill_trigger` | `/killers` | Combat automation triggers |
-| `mapper` | `/map` | Room graph from GMCP Room.Info, waypoints, name search |
-| `mapview` | `/mapview` | Visual map display |
+| `mapper` | `/map` | Incremental native room graph from GMCP Room.Info, waypoints, name search |
+| `mapview` | `/mapview` | MUD minimap plus stored known-room overlay |
 | `mercenary` | *(none)* | Mercenary management |
 | `minimap` | `/minimap` | Compact minimap overlay |
 | `player_stats` | *(none)* | Player statistics tracking |
@@ -698,6 +698,30 @@ when no known steps remain. It does not advance or wrap the route, and does
 not predict directions for dynamic Chaos Sea exploration. Known loaded steps
 can still be shown without map data. Lua plugin changes need no deploy/rebuild;
 reload the affected plugins in an already-running session.
+
+### Native mapper store and known-room overlay
+
+With a Lera build that includes the native `map` module
+([lundmark/lera#140](https://github.com/lundmark/lera/pull/140)), `mapper` writes
+each GMCP Room.Info update immediately to the profile map database. GMCP room
+numbers are stored as string external IDs, so room and exit data survives a
+plugin reload without waiting for unload. Waypoints, virtual-room flags and
+`/map clear confirm` use the same store.
+
+On the first load, the plugin asks the native module to import the old
+`mapper.json`/mapper plugin store. The import is idempotent, its completion is
+recorded as map metadata, and the old data is never deleted. On an older Lera
+build without the module, mapper silently keeps the previous mapper.json
+behavior; `/map stats` and `/mapview debug` report that fallback explicitly.
+
+`mapview` uses a muted teal room glyph and a dimmer teal corridor glyph for
+rooms and connecting exits that are known in the store but absent from the
+MUD's current Room.Map grid. It queries only the current area and floor, never
+overwrites a MUD-provided cell, and can extend the centered grid to the pane
+bounds. Use `/mapview known off` to hide the overlay and `/mapview known on` to
+restore it. The setting defaults to on, is saved with the other mapview
+settings, appears in `/mapview status`, and is described in the `/mapview`
+legend.
 
 
 ### Chat sources: MIP and GMCP

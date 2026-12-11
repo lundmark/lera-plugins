@@ -1,0 +1,208 @@
+-- Store-backed known-room overlay tests for mapview.
+package.path = "3scapes/?.lua;generic/?.lua;" .. package.path
+
+local failures = 0
+local function check(name, ok, detail)
+  if ok then print("CASE " .. name .. ": PASS") else
+    failures = failures + 1
+    print("CASE " .. name .. ": FAIL" .. (detail and (" - " .. tostring(detail)) or ""))
+  end
+end
+
+local saved
+store = {
+  load = function() end, get = function() return saved end,
+  set = function(v) saved = v end, save = function() end,
+}
+
+local grid = { "  O  ", "  |  ", "  @  " }
+local minimap = {
+  has_map = function() return true end,
+  get_map_lines = function() return grid end,
+  get_player_position = function() return { row = 3, col = 3 } end,
+  glyph_class = function(c)
+    if c == "@" then return "you" end
+    if c == "O" then return "room" end
+    if c == "|" or c == "-" or c == "/" or c == "\\" then return "link" end
+    if c == " " then return "blank" end
+    return "other"
+  end,
+  is_room_cell = function(c) return c == "@" or c == "O" end,
+  room_name = function() return "" end,
+}
+
+local version, query_calls = 1, 0
+local store_rooms = {
+  { id = 11, ext_id = "1", name = "Square", area = "Town",
+    x = 0, y = 0, z = 0, last_seen = 100,
+    exits = {{ dir = "n", to = 12 }} },
+  { id = 12, ext_id = "2", name = "North road", area = "Town",
+    x = 0, y = -1, z = 0, last_seen = 101,
+    exits = {{ dir = "e", to = 13 }} },
+  { id = 13, ext_id = "3", name = "North-east shop", area = "Town",
+    x = 1, y = -1, z = 0, last_seen = 102,
+    exits = {{ dir = "w", to = 12 }} },
+  -- Same cell, older: the recent shop must win or the east corridor cannot be
+  -- connected to exit.to=13 below.
+  { id = 17, ext_id = "7", name = "Old collision", area = "Town",
+    x = 1, y = -1, z = 0, last_seen = 50, exits = {} },
+  -- The renderer must reject a different-z room even if a buggy provider
+  -- returns it in the same viewport result.
+  { id = 14, ext_id = "4", name = "Upper north-west", area = "Town",
+    x = -1, y = -1, z = 1, last_seen = 999, exits = {} },
+  -- Always outside the pane; clipping must remain safe.
+  { id = 15, ext_id = "5", name = "Far away", area = "Town",
+    x = 100, y = 100, z = 0, last_seen = 999, exits = {} },
+}
+
+local memory_rooms = {
+  [1] = { id = 1, name = "Square", connections = { n = 2 } },
+  [2] = { id = 2, name = "North road", connections = { e = 3 } },
+  [3] = { id = 3, name = "North-east shop", connections = { w = 2 } },
+}
+local mapper = {
+  current_room = function() return memory_rooms[1] end,
+  get_room = function(id) return memory_rooms[id] end,
+  get_freshness = function() return 1 end,
+  list_waypoints = function() return {} end,
+  store_available = function() return true end,
+  store_version = function() return version end,
+  store_viewport = function(_, _, _)
+    query_calls = query_calls + 1
+    return { current = store_rooms[1], rooms = store_rooms, truncated = false }
+  end,
+  render = function() end,
+}
+
+local roominfo = {
+  room = function() return "" end, area = function() return "Town" end,
+  exits_string = function() return "" end,
+  monsters = function() return {} end, players = function() return {} end,
+  items = function() return {} end,
+  is_synced = function() return true end, room_id = function() return 1 end,
+}
+plugin = { get = function(name)
+  return ({ minimap = minimap, mapper = mapper, roominfo = roominfo })[name]
+end }
+
+local drawn = {}
+ui = {
+  box = function() end,
+  rect = function(x, y, w, h) return { x = x, y = y, w = w, h = h } end,
+  text = function(r, s) drawn[#drawn + 1] = { r = r, s = s } end,
+  text_ansi = function(r, s) drawn[#drawn + 1] = { r = r, s = s } end,
+}
+
+local command_spec
+local real_require = require
+require = function(name)
+  if name == "command" then return {
+    register = function(spec) command_spec = spec; return 1 end,
+    unregister = function() end,
+  } end
+  return real_require(name)
+end
+
+local printed = {}
+local real_print = print
+print = function(...)
+  local parts = {}
+  for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+  printed[#printed + 1] = table.concat(parts, " ")
+end
+
+package.loaded.mapview = nil
+local mapview = require("mapview")
+mapview.on_load()
+print = real_print
+
+local function strip(s) return (s:gsub("\027%[[0-9;]*m", "")) end
+local function render()
+  drawn = {}
+  mapview.render({ x = 0, y = 0, w = 11, h = 7 }, { show_border = false })
+  table.sort(drawn, function(a, b) return a.r.y < b.r.y end)
+  return drawn
+end
+local function joined_plain(lines)
+  local out = {}
+  for _, line in ipairs(lines) do out[#out + 1] = strip(line.s) end
+  return table.concat(out, "\n")
+end
+local function joined_raw(lines)
+  local out = {}
+  for _, line in ipairs(lines) do out[#out + 1] = line.s end
+  return table.concat(out, "\n")
+end
+local function count_fixed(text, needle)
+  local count, at = 0, 1
+  while true do
+    local found = text:find(needle, at, true)
+    if not found then return count end
+    count, at = count + 1, found + #needle
+  end
+end
+
+local lines = render()
+local plain, raw = joined_plain(lines), joined_raw(lines)
+local known_sgr = "\027[38;2;70;130;120m"
+local corridor_sgr = "\027[38;2;50;90;85m"
+check("known north-east room is added", raw:find(known_sgr .. "O", 1, true) ~= nil, plain)
+check("known connecting corridor is added", raw:find(corridor_sgr .. "-", 1, true) ~= nil, plain)
+check("mud-shown north room remains", select(2, plain:gsub("O", "")) >= 2, plain)
+check("different z room is not added", count_fixed(raw, known_sgr .. "O") == 1, plain)
+local in_bounds = true
+for _, line in ipairs(lines) do
+  if line.r.x < 0 or line.r.y < 0 or line.r.x + line.r.w > 11 or line.r.y >= 7 then
+    in_bounds = false
+  end
+end
+check("overlay stays inside pane bounds", in_bounds, plain)
+check("one viewport query on first render", query_calls == 1, query_calls)
+
+render()
+check("unchanged render uses overlay cache", query_calls == 1, query_calls)
+
+version = version + 1
+store_rooms[#store_rooms + 1] = { id = 18, ext_id = "8", name = "Tied collision",
+  area = "Town", x = 1, y = -1, z = 0, last_seen = 102, exits = {} }
+lines = render()
+raw = joined_raw(lines)
+check("unresolved collision tie draws no known room",
+  raw:find(known_sgr, 1, true) == nil, joined_plain(lines))
+store_rooms[#store_rooms] = nil
+
+version = version + 1
+store_rooms[#store_rooms + 1] = { id = 16, ext_id = "6", name = "West",
+  area = "Town", x = -1, y = 0, z = 0, last_seen = 200, exits = {} }
+render()
+check("mapper write version invalidates overlay cache", query_calls == 3, query_calls)
+
+command_spec.handler("known off")
+lines = render()
+raw = joined_raw(lines)
+check("known off removes store overlay", raw:find(known_sgr, 1, true) == nil,
+  joined_plain(lines))
+check("known off setting is reported", mapview.get_settings().show_known == false)
+
+-- The command uses explicit on/off values and persists with the other settings.
+command_spec.handler("known on")
+mapview.on_unload()
+check("known setting persists", saved and saved.settings and saved.settings.show_known == true)
+
+-- Debug on an older build prints the same single fallback explanation as mapper.
+mapper.store_available = function() return false end
+printed = {}
+print = function(...)
+  local parts = {}
+  for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+  printed[#printed + 1] = table.concat(parts, " ")
+end
+command_spec.handler("debug")
+print = real_print
+local fallback = "map store unavailable (needs a Lera build with the native map module); using legacy mapper.json"
+local fallback_count = 0
+for _, line in ipairs(printed) do if line:find(fallback, 1, true) then fallback_count = fallback_count + 1 end end
+check("mapview debug prints one fallback line", fallback_count == 1, fallback_count)
+
+if failures > 0 then os.exit(1) end
+print("ALL PASS")
