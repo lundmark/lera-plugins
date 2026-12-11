@@ -33,35 +33,36 @@ local minimap = {
 
 local version, query_calls = 1, 0
 local store_rooms = {
-  { id = 11, ext_id = "1", name = "Square", area = "Town",
-    x = 0, y = 0, z = 0, last_seen = 100,
+  { id = 11, ext_id = "301", name = "Square", area = "Town",
+    x = 0, y = 0, z = 0, flags = 0,
     exits = {{ dir = "n", to = 12 }} },
-  { id = 12, ext_id = "2", name = "North road", area = "Town",
-    x = 0, y = -1, z = 0, last_seen = 101,
+  -- The MUD shows room 302 due north, while step-counted store geometry put it
+  -- at (+1,-1). It must use the MUD cell and never appear as another teal room.
+  { id = 12, ext_id = "302", name = "North road", area = "Town",
+    x = 1, y = -1, z = 0, flags = 0,
     exits = {{ dir = "e", to = 13 }} },
-  { id = 13, ext_id = "3", name = "North-east shop", area = "Town",
-    x = 1, y = -1, z = 0, last_seen = 102,
+  { id = 13, ext_id = "303", name = "North-east shop", area = "Town",
+    x = 1, y = -1, z = 0, flags = 0,
     exits = {{ dir = "w", to = 12 }} },
-  -- Same cell, older: the recent shop must win or the east corridor cannot be
-  -- connected to exit.to=13 below.
-  { id = 17, ext_id = "7", name = "Old collision", area = "Town",
-    x = 1, y = -1, z = 0, last_seen = 50, exits = {} },
   -- The renderer must reject a different-z room even if a buggy provider
   -- returns it in the same viewport result.
-  { id = 14, ext_id = "4", name = "Upper north-west", area = "Town",
-    x = -1, y = -1, z = 1, last_seen = 999, exits = {} },
+  { id = 14, ext_id = "304", name = "Upper north-west", area = "Town",
+    x = -1, y = -1, z = 1, flags = 0, exits = {} },
   -- Always outside the pane; clipping must remain safe.
-  { id = 15, ext_id = "5", name = "Far away", area = "Town",
-    x = 100, y = 100, z = 0, last_seen = 999, exits = {} },
+  { id = 15, ext_id = "305", name = "Far away", area = "Town",
+    x = 100, y = 100, z = 0, flags = 0, exits = {} },
+  -- Virtual rooms are retained in the store but never belong in the overlay.
+  { id = 16, ext_id = "306", name = "Virtual west", area = "Town",
+    x = -1, y = 0, z = 0, flags = 1, exits = {} },
 }
 
 local memory_rooms = {
-  [1] = { id = 1, name = "Square", connections = { n = 2 } },
-  [2] = { id = 2, name = "North road", connections = { e = 3 } },
-  [3] = { id = 3, name = "North-east shop", connections = { w = 2 } },
+  [301] = { id = 301, name = "Square", connections = { n = 302 } },
+  [302] = { id = 302, name = "North road", connections = { e = 303 } },
+  [303] = { id = 303, name = "North-east shop", connections = { w = 302 } },
 }
 local mapper = {
-  current_room = function() return memory_rooms[1] end,
+  current_room = function() return memory_rooms[301] end,
   get_room = function(id) return memory_rooms[id] end,
   get_freshness = function() return 1 end,
   list_waypoints = function() return {} end,
@@ -79,7 +80,7 @@ local roominfo = {
   exits_string = function() return "" end,
   monsters = function() return {} end, players = function() return {} end,
   items = function() return {} end,
-  is_synced = function() return true end, room_id = function() return 1 end,
+  is_synced = function() return true end, room_id = function() return 301 end,
 }
 plugin = { get = function(name)
   return ({ minimap = minimap, mapper = mapper, roominfo = roominfo })[name]
@@ -149,6 +150,9 @@ local corridor_sgr = "\027[38;2;50;90;85m"
 check("known north-east room is added", raw:find(known_sgr .. "O", 1, true) ~= nil, plain)
 check("known connecting corridor is added", raw:find(corridor_sgr .. "-", 1, true) ~= nil, plain)
 check("mud-shown north room remains", select(2, plain:gsub("O", "")) >= 2, plain)
+check("mud-shown displaced room is not duplicated",
+  count_fixed(raw, known_sgr .. "O") == 1, plain)
+check("virtual room is not overlaid", not plain:find("O @", 1, true), plain)
 check("different z room is not added", count_fixed(raw, known_sgr .. "O") == 1, plain)
 local in_bounds = true
 for _, line in ipairs(lines) do
@@ -164,7 +168,7 @@ check("unchanged render uses overlay cache", query_calls == 1, query_calls)
 
 version = version + 1
 store_rooms[#store_rooms + 1] = { id = 18, ext_id = "8", name = "Tied collision",
-  area = "Town", x = 1, y = -1, z = 0, last_seen = 102, exits = {} }
+  area = "Town", x = 1, y = -1, z = 0, flags = 0, exits = {} }
 lines = render()
 raw = joined_raw(lines)
 check("unresolved collision tie draws no known room",
@@ -173,7 +177,7 @@ store_rooms[#store_rooms] = nil
 
 version = version + 1
 store_rooms[#store_rooms + 1] = { id = 16, ext_id = "6", name = "West",
-  area = "Town", x = -1, y = 0, z = 0, last_seen = 200, exits = {} }
+  area = "Town", x = -1, y = 0, z = 0, flags = 0, exits = {} }
 render()
 check("mapper write version invalidates overlay cache", query_calls == 3, query_calls)
 

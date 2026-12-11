@@ -78,6 +78,41 @@ function M.new(opts)
     return out
   end
 
+  local function query_exit_result(raw, dir)
+    local exit = resolve_exit(raw)
+    return {
+      dir = dir,
+      to = exit.to,
+      to_ext_id = exit.to_ext_id,
+      command = exit.command,
+      weight = exit.weight or 1,
+      locked = exit.locked or false,
+      door = exit.door or 0,
+    }
+  end
+
+  -- api_map.c's map_fill_query_room intentionally returns a smaller shape
+  -- than get_room: no timestamps, weights, descriptions or user_data.
+  local function query_room_result(room, distance)
+    local out = {
+      id = room.id,
+      ext_id = room.ext_id,
+      name = room.name,
+      area = room.area,
+      x = room.x,
+      y = room.y,
+      z = room.z,
+      terrain = room.terrain,
+      flags = room.flags or 0,
+      exits = {},
+    }
+    if distance ~= nil then out.distance = distance end
+    for _, dir in ipairs(sorted_keys(state.exits[room.id])) do
+      out.exits[#out.exits + 1] = query_exit_result(state.exits[room.id][dir], dir)
+    end
+    return out
+  end
+
   local function apply_room_fields(room, fields, creating)
     local nullable = {
       ext_id = true, description = true, desc_hash = true, area = true,
@@ -277,8 +312,7 @@ function M.new(opts)
     local truncated = #found > max_rooms
     local rooms = {}
     for i = 1, math.min(#found, max_rooms) do
-      rooms[i] = room_result(state.rooms[found[i][1]], true)
-      rooms[i].distance = found[i][2]
+      rooms[i] = query_room_result(state.rooms[found[i][1]], found[i][2])
     end
     return { rooms = rooms, truncated = truncated }
   end
@@ -299,7 +333,7 @@ function M.new(opts)
           and room.x >= minx and room.x <= maxx
           and room.y >= miny and room.y <= maxy
           and (all_z or (room.z >= minz and room.z <= maxz)) then
-        rooms[#rooms + 1] = room_result(room, true)
+        rooms[#rooms + 1] = query_room_result(room)
       end
     end
     table.sort(rooms, function(a, b)

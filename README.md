@@ -713,12 +713,16 @@ On the first load, the plugin asks the native module to import the old
 recorded as map metadata, and the old data is never deleted. On an older Lera
 build without the module, mapper silently keeps the previous mapper.json
 behavior; `/map stats` and `/mapview debug` report that fallback explicitly.
+Once the native store is active, `mapper.json` is no longer updated. Downgrading
+to a build without the module therefore exposes only the older data left in
+that file, not rooms or edits recorded since migration.
 
 `mapview` uses a muted teal room glyph and a dimmer teal corridor glyph for
 rooms and connecting exits that are known in the store but absent from the
-MUD's current Room.Map grid. It queries only the current area and floor, never
-overwrites a MUD-provided cell, and can extend the centered grid to the pane
-bounds. Use `/mapview known off` to hide the overlay and `/mapview known on` to
+MUD's current Room.Map grid. With the store active the expanded grid is centred
+on `@`. It queries only rooms connected to the current room, then filters them
+to the current area, floor and viewport; it never overwrites a MUD-provided
+cell. Use `/mapview known off` to hide the overlay and `/mapview known on` to
 restore it. The setting defaults to on, is saved with the other mapview
 settings, appears in `/mapview status`, and is described in the `/mapview`
 legend.

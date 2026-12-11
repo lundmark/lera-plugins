@@ -104,6 +104,7 @@ check("unvirtual clears only the native virtual flag", native.get_room(sid101).f
 
 -- Requiring a fresh plugin instance against the same fake store reconstructs
 -- the legacy public room shapes without relying on mapper.json.
+local version_before_reload = mapper.store_version()
 mapper.on_unload()
 mapper = load_mapper(native)
 local reloaded = mapper.get_room(101)
@@ -114,11 +115,22 @@ check("absence of legacy data is marked and not rechecked",
   native._calls.import_legacy == 1, native._calls.import_legacy)
 check("store-backed waypoint survives plugin reload",
   mapper.get_waypoint("north") and mapper.get_waypoint("north").id == 101)
+check("store write version is unique across reload",
+  mapper.store_version() ~= version_before_reload,
+  mapper.store_version() .. " vs " .. version_before_reload)
 
+native.meta_set("legacy.current_layer", "upper")
+native.meta_set("legacy_layers", "old mappings")
 mapper.clear()
 check("clear removes plugin-owned native rooms",
   native.room_by_ext("100") == nil and native.room_by_ext("101") == nil)
 check("clear removes native waypoints", native.get_waypoint("north") == nil)
+check("clear removes legacy layer metadata",
+  native.meta_get("legacy.current_layer") == nil
+    and native.meta_get("legacy_layers") == nil)
+check("clear keeps import completed to prevent old data returning",
+  native.meta_get("plugin.mapper.legacy_imported") == "1",
+  native.meta_get("plugin.mapper.legacy_imported"))
 
 -- No-argument import reads the mapper plugin store. Completion metadata keeps
 -- subsequent loads from needlessly invoking even the idempotent importer.
@@ -154,6 +166,201 @@ check("completed import is not rerun", native._calls.import_legacy == 1,
   native._calls.import_legacy)
 check("idempotent reload keeps one copy", native.stats().rooms == 2,
   native.stats().rooms)
+
+-- Viewport reads are one neighbourhood query, exclude nearby disconnected
+-- fragments, and expose the same query-room shape as the native C module.
+ri.id, ri.name = nil, nil
+native = fake_map.new()
+local center = assert(native.add_room({ ext_id = "901", name = "Center",
+  area = "Connected", x = 0, y = 0, z = 0 }))
+local east = assert(native.add_room({ ext_id = "902", name = "East",
+  area = "Connected", x = 1, y = 0, z = 0 }))
+local isolated = assert(native.add_room({ ext_id = "903", name = "Isolated",
+  area = "Connected", x = 0, y = 1, z = 0 }))
+assert(native.add_exit(center, "e", { to = east }))
+mapper = load_mapper(native)
+local viewport = assert(mapper.store_viewport(901, 2, 2))
+local viewport_ext = {}
+for _, room in ipairs(viewport.rooms) do viewport_ext[room.ext_id] = true end
+check("viewport includes connected room", viewport_ext["902"] == true)
+check("viewport excludes disconnected room", viewport_ext["903"] == nil)
+check("viewport uses one neighbourhood query",
+  native._calls.neighbourhood == 1 and native._calls.rooms_in_box == 0,
+  native._calls.neighbourhood .. "/" .. native._calls.rooms_in_box)
+local query_room = assert(native.neighbourhood(center, 1).rooms[1])
+local exact_query_fields = {
+  id = true, ext_id = true, name = true, area = true, x = true, y = true,
+  z = true, terrain = true, flags = true, exits = true, distance = true,
+}
+local unexpected
+for key in pairs(query_room) do
+  if not exact_query_fields[key] then unexpected = key; break end
+end
+local query_exit = assert(query_room.exits[1])
+local exact_exit_fields = {
+  dir = true, to = true, to_ext_id = true, command = true,
+  weight = true, locked = true, door = true,
+}
+local unexpected_exit
+for key in pairs(query_exit) do
+  if not exact_exit_fields[key] then unexpected_exit = key; break end
+end
+check("fake neighbourhood matches native query-room fields exactly",
+  unexpected == nil and query_room.id ~= nil and query_room.name ~= nil
+    and query_room.flags ~= nil and query_room.exits ~= nil
+    and query_room.distance ~= nil and query_room.last_seen == nil
+    and query_room.user_data == nil,
+  unexpected)
+check("fake neighbourhood matches native query-exit fields exactly",
+  unexpected_exit == nil and query_exit.dir == "e" and query_exit.to == east
+    and query_exit.weight ~= nil and query_exit.locked ~= nil
+    and query_exit.door ~= nil and query_exit.id == nil
+    and query_exit.from == nil and query_exit.user_data == nil,
+  unexpected_exit)
+
+-- find({limit=500}) cannot hydrate every area-less room. Entering one omitted
+-- from the initial working set must recover it by external ID before updating.
+native = fake_map.new()
+for i = 1, 501 do
+  assert(native.add_room({ ext_id = tostring(10000 + i), name = "Area-less " .. i,
+    x = i, y = -i, z = 0, user_data = { mapper = { layer = "default" } } }))
+end
+local hidden_id = assert(native.add_room({ ext_id = "99999", name = "Hidden high ID",
+  x = 77, y = -88, z = 0, user_data = { mapper = { layer = "default" } } }))
+mapper = load_mapper(native)
+local original_room_by_ext = native.room_by_ext
+local fail_lookup_once = true
+native.room_by_ext = function(ext_id)
+  if ext_id == "99999" and fail_lookup_once then
+    fail_lookup_once = false
+    return nil, "lookup temporarily failed"
+  end
+  return original_room_by_ext(ext_id)
+end
+enter(99999, "Hidden high ID", {}, {}, nil)
+local hidden = assert(native.get_room(hidden_id))
+check("lookup error does not overwrite omitted room position",
+  hidden.x == 77 and hidden.y == -88, hidden.x .. "," .. hidden.y)
+enter(99999, "Hidden high ID", {}, {}, nil)
+hidden = assert(native.get_room(hidden_id))
+check("area-less room beyond find limit keeps stored position",
+  hidden.x == 77 and hidden.y == -88, hidden.x .. "," .. hidden.y)
+native.room_by_ext = original_room_by_ext
+mapper.clear()
+check("clear removes more than 500 mapper-owned area-less rooms",
+  native.stats().rooms == 0, native.stats().rooms)
+-- A live synchronized Room.Info is intentionally re-recorded on plugin load;
+-- clear this test fixture so the assertion measures store resurrection only.
+ri.id, ri.name, ri.area, ri.exits, ri.destinations = nil, nil, nil, {}, {}
+mapper = load_mapper(native)
+check("cleared area-less rooms do not return on reload",
+  mapper.get_room(99999) == nil and native.stats().rooms == 0,
+  native.stats().rooms)
+
+-- A capped find page may contain only unrelated shared-store rooms. Legacy
+-- ownership therefore has to be indexed from the import source, not inferred
+-- solely from whichever 500 native rows happen to be enumerable.
+legacy_store = { rooms = {
+  ["88001"] = { id = 88001, name = "Hidden imported room", x = 9, y = 10,
+    layer = "default", exits = {}, connections = {} },
+} }
+native = fake_map.new({ legacy = legacy_store })
+for i = 1, 500 do
+  assert(native.add_room({ ext_id = "foreign-" .. i, name = "Foreign " .. i,
+    x = i, y = i, z = 0 }))
+end
+mapper = load_mapper(native)
+mapper.clear()
+check("clear reaches imported room hidden behind 500 foreign rows",
+  native.room_by_ext("88001") == nil and native.stats().rooms == 500,
+  native.stats().rooms)
+legacy_store = nil
+
+-- Persisted ownership must not trust a stale numeric database row id: a shared
+-- store may later contain an unrelated room at that id.
+native = fake_map.new()
+local foreign_id = assert(native.add_room({ ext_id = "foreign", name = "Foreign" }))
+native.meta_set("plugin.mapper.owned_room_ids", tostring(foreign_id))
+native.meta_set("plugin.mapper.legacy_imported", "1")
+mapper = load_mapper(native)
+mapper.clear()
+check("stale ownership index cannot delete unrelated shared room",
+  native.room_by_ext("foreign") == foreign_id and native.stats().rooms == 1,
+  native.stats().rooms)
+
+-- Store write errors are visible once per failure streak, retained for stats,
+-- and re-armed by a successful write. User-invoked waypoint writes also fail
+-- visibly and leave the in-memory waypoint state unchanged.
+native = fake_map.new()
+mapper = load_mapper(native)
+local output = {}
+local real_print = print
+print = function(...)
+  local parts = {}
+  for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+  output[#output + 1] = table.concat(parts, " ")
+end
+local original_upsert = native.upsert_room
+native.upsert_room = function() return nil, "disk full" end
+enter(1201, "Write failure", {}, {}, "Errors")
+enter(1201, "Write failure", {}, {}, "Errors")
+local function count_line(expected)
+  local count = 0
+  for _, line in ipairs(output) do if line == expected then count = count + 1 end end
+  return count
+end
+check("room write failure prints once per streak",
+  count_line("[mapper] map store write failed: disk full") == 1,
+  count_line("[mapper] map store write failed: disk full"))
+check("last store error is exposed in stats", mapper.stats().store_error == "disk full",
+  mapper.stats().store_error)
+native.upsert_room = original_upsert
+enter(1201, "Write success", {}, {}, "Errors")
+native.upsert_room = function() return nil, "disk full" end
+enter(1201, "Write failure again", {}, {}, "Errors")
+check("successful write rearms store error reporting",
+  count_line("[mapper] map store write failed: disk full") == 2,
+  count_line("[mapper] map store write failed: disk full"))
+
+native.upsert_room = original_upsert
+enter(1201, "Write success", {}, {}, "Errors")
+local original_set_waypoint = native.set_waypoint
+native.set_waypoint = function() return nil, "waypoint denied" end
+check("failed waypoint set returns false", mapper.set_waypoint("broken") == false)
+check("failed waypoint set reports error",
+  count_line("[mapper] map store write failed: waypoint denied") == 1,
+  count_line("[mapper] map store write failed: waypoint denied"))
+check("failed waypoint set does not change memory", mapper.get_waypoint("broken") == nil)
+native.set_waypoint = original_set_waypoint
+check("waypoint set recovers", mapper.set_waypoint("kept") == true)
+local original_delete_waypoint = native.delete_waypoint
+native.delete_waypoint = function() return nil, "delete denied" end
+check("failed waypoint removal returns false", mapper.remove_waypoint("kept") == false)
+check("failed waypoint removal reports error",
+  count_line("[mapper] map store write failed: delete denied") == 1,
+  count_line("[mapper] map store write failed: delete denied"))
+check("failed waypoint removal keeps memory", mapper.get_waypoint("kept") ~= nil)
+native.delete_waypoint = original_delete_waypoint
+check("waypoint removal recovers", mapper.remove_waypoint("kept") == true)
+
+native.upsert_room = function() return nil, "virtual denied" end
+check("failed virtual mark returns false", mapper.mark_virtual(1201) == false)
+check("failed virtual mark reports error",
+  count_line("[mapper] map store write failed: virtual denied") == 1,
+  count_line("[mapper] map store write failed: virtual denied"))
+check("failed virtual mark rolls memory back",
+  mapper.get_room(1201) and mapper.get_room(1201).virtual == false)
+native.upsert_room = original_upsert
+enter(1201, "Write success", {}, {}, "Errors")
+local original_delete_room = native.delete_room
+native.delete_room = function() return nil, "clear denied" end
+check("failed clear returns false", mapper.clear() == false)
+check("failed clear reports error",
+  count_line("[mapper] map store write failed: clear denied") == 1,
+  count_line("[mapper] map store write failed: clear denied"))
+check("failed clear keeps mapper state", mapper.get_room(1201) ~= nil)
+native.delete_room = original_delete_room
+print = real_print
 
 if failures > 0 then
   print(failures .. " FAILURE(S)")

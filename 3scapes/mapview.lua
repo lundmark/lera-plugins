@@ -342,6 +342,18 @@ local function cell_key(row, col)
   return row .. "," .. col
 end
 
+local function numeric_ext_id(ext_id)
+  if type(ext_id) ~= "string" then return nil end
+  local id = tonumber(ext_id)
+  if not id or id ~= math.floor(id) or tostring(id) ~= ext_id then return nil end
+  return id
+end
+
+local function has_virtual_flag(flags)
+  -- map.FLAG_VIRTUAL is part of the pinned Map API and has value 1.
+  return math.floor(tonumber(flags) or 0) % 2 == 1
+end
+
 -- Pads the MUD grid around @ to the available pane, then overlays native-store
 -- rooms and exits only into blank cells. The source query is cached by the
 -- mapper's monotonic write version, current room and viewport size; rebuilding
@@ -380,10 +392,15 @@ local function build_known_overlay(minimap_lines, player_pos, position_to_room,
   end
 
   local shifted_positions = {}
+  local shown_room_ids = {[current_room_id] = true}
+  local shown_cells = {}
   for key, room_id in pairs(position_to_room or {}) do
     local raw_row, raw_col = key:match("^(%d+),(%d+)$")
     if raw_row then
-      shifted_positions[cell_key(tonumber(raw_row) + top, tonumber(raw_col) + left)] = room_id
+      local shifted_key = cell_key(tonumber(raw_row) + top, tonumber(raw_col) + left)
+      shifted_positions[shifted_key] = room_id
+      shown_room_ids[room_id] = true
+      shown_cells[room_id] = shifted_key
     end
   end
 
@@ -405,26 +422,30 @@ local function build_known_overlay(minimap_lines, player_pos, position_to_room,
   if current.x == nil or current.y == nil or current.z == nil then return nil end
   local player_row, player_col = player_pos.row + top, player_pos.col + left
   local candidates = {}
+  local shown_store_rooms, shown_store_positions = {}, {}
   for _, room in ipairs(viewport.rooms or {}) do
-    -- rooms_in_box is requested with exact z bounds. Keep this guard so a bad
+    -- store_viewport filters to the current z. Keep this guard so a bad
     -- provider or stale test double can never leak another floor into the pane.
-    if room.x ~= nil and room.y ~= nil and room.z == current.z then
+    local ext_id = numeric_ext_id(room.ext_id)
+    if not has_virtual_flag(room.flags) and ext_id and shown_room_ids[ext_id] then
+      local key = shown_cells[ext_id]
+      if key then
+        local row, col = key:match("^(%d+),(%d+)$")
+        shown_store_rooms[room.id] = room
+        shown_store_positions[room.id] = { row = tonumber(row), col = tonumber(col) }
+      end
+    elseif not has_virtual_flag(room.flags)
+        and room.x ~= nil and room.y ~= nil and room.z == current.z then
       local row = player_row + (room.y - current.y) * 2
       local col = player_col + (room.x - current.x) * 2
       if row >= 1 and row <= grid_height and col >= 1 and col <= grid_width then
         local key = cell_key(row, col)
-        local previous = candidates[key]
-        if not previous then
+        if candidates[key] == nil then
           candidates[key] = room
-        elseif previous ~= false then
-          local old_seen = tonumber(previous.last_seen) or 0
-          local new_seen = tonumber(room.last_seen) or 0
-          if new_seen > old_seen then
-            candidates[key] = room
-          elseif new_seen == old_seen then
-            -- With identical z and recency there is no honest display winner.
-            candidates[key] = false
-          end
+        else
+          -- Query rooms have no freshness field. More than one room at a cell
+          -- has no honest winner, so leave that cell unresolved.
+          candidates[key] = false
         end
       end
     end
@@ -432,6 +453,10 @@ local function build_known_overlay(minimap_lines, player_pos, position_to_room,
 
   local overlay_cells = {}
   local selected, positions, overlaid_rooms = {}, {}, {}
+  for id, room in pairs(shown_store_rooms) do
+    selected[id] = room
+    positions[id] = shown_store_positions[id]
+  end
   for key, room in pairs(candidates) do
     if room then
       local row, col = key:match("^(%d+),(%d+)$")

@@ -1,5 +1,7 @@
 -- Older Lera builds have no native map module; mapper keeps mapper.json behavior.
-package.path = "3scapes/?.lua;generic/?.lua;" .. package.path
+package.path = "tests/?.lua;tests/?/init.lua;3scapes/?.lua;generic/?.lua;" .. package.path
+
+local fake_map = require("support.fake_map")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -26,7 +28,10 @@ ui = { box = function() end, rect = function() return {} end, text = function() 
 local command_spec
 local real_require = require
 require = function(name)
-  if name == "map" then error("module 'map' not found") end
+  if name == "map" then
+    if type(_G.map) == "table" then return _G.map end
+    error("module 'map' not found")
+  end
   if name == "command" then return {
     register = function(spec) command_spec = spec; return 1 end,
     unregister = function() end,
@@ -58,6 +63,75 @@ local expected = "map store unavailable (needs a Lera build with the native map 
 local count = 0
 for _, line in ipairs(output) do if line:find(expected, 1, true) then count = count + 1 end end
 check("stats prints one clear fallback line", count == 1, count)
+
+-- A module can exist while its lazy database open fails. The mapper probes
+-- stats during load, reports one reason, and uses mapper.json for the session.
+saved = {
+  rooms = {
+    ["77"] = { id = 77, name = "Legacy fallback", x = 9, y = -4,
+      exits = {}, connections = {}, layer = "default" },
+  },
+  waypoints = {},
+}
+local broken = fake_map.new()
+broken.stats = function() return nil, "database unavailable" end
+_G.map = broken
+package.loaded.mapper = nil
+output = {}
+mapper = require("mapper")
+mapper.on_load()
+local unavailable = "[mapper] map store unavailable (database unavailable); using legacy mapper.json"
+count = 0
+for _, line in ipairs(output) do if line == unavailable then count = count + 1 end end
+check("failed stats disables native store", mapper.store_available() == false,
+  mapper.store_available())
+check("failed stats reports one fallback line", count == 1, count)
+check("failed stats loads legacy mapper json",
+  mapper.get_room(77) and mapper.get_room(77).x == 9,
+  mapper.get_room(77) and mapper.get_room(77).x)
+
+-- A successful stats probe does not make later metadata reads infallible.
+-- Treat nil,error as a native load failure rather than silently losing the
+-- ownership index that protects shared-store rooms during clear.
+local broken_meta = fake_map.new()
+broken_meta.meta_get = function() return nil, "metadata unavailable" end
+_G.map = broken_meta
+package.loaded.mapper = nil
+output = {}
+mapper = require("mapper")
+mapper.on_load()
+unavailable = "[mapper] map store unavailable (metadata unavailable); using legacy mapper.json"
+count = 0
+for _, line in ipairs(output) do if line == unavailable then count = count + 1 end end
+check("failed metadata read disables native store", mapper.store_available() == false,
+  mapper.store_available())
+check("failed metadata read reports one fallback line", count == 1, count)
+check("failed metadata read loads legacy mapper json",
+  mapper.get_room(77) and mapper.get_room(77).x == 9,
+  mapper.get_room(77) and mapper.get_room(77).x)
+
+local late_meta = fake_map.new()
+local original_meta_get = late_meta.meta_get
+local meta_reads = 0
+late_meta.meta_get = function(key)
+  meta_reads = meta_reads + 1
+  if meta_reads == 3 then return nil, "current layer unavailable" end
+  return original_meta_get(key)
+end
+_G.map = late_meta
+package.loaded.mapper = nil
+output = {}
+mapper = require("mapper")
+mapper.on_load()
+unavailable = "[mapper] map store unavailable (current layer unavailable); using legacy mapper.json"
+count = 0
+for _, line in ipairs(output) do if line == unavailable then count = count + 1 end end
+check("late hydration failure disables native store", mapper.store_available() == false,
+  mapper.store_available())
+check("late hydration failure reports one fallback line", count == 1, count)
+check("late hydration failure does not expose a partial native map",
+  mapper.get_room(77) and mapper.get_room(77).x == 9,
+  mapper.get_room(77) and mapper.get_room(77).x)
 
 print = real_print
 if failures > 0 then os.exit(1) end
