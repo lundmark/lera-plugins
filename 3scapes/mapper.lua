@@ -1,10 +1,30 @@
 -- Mapper Plugin for Lera
--- Tracks rooms via GMCP Room.Info and renders a minimal ASCII map
+-- Tracks rooms via GMCP Room.Info and renders a minimal ASCII map.
+-- New Lera builds persist every room change in the native map module; older
+-- builds keep the legacy mapper.json behavior unchanged.
+-- The first native load imports mapper.json without deleting it and records a
+-- completion marker in map metadata. Native persistence requires the Map API
+-- introduced by lundmark/lera#140.
 
 local M = {}
 M.name = "mapper"
 M.version = "1.0"
 M.priority = 60
+
+local MAP_STORE_UNAVAILABLE = "map store unavailable (needs a Lera build with "
+  .. "the native map module); using legacy mapper.json"
+
+-- Lera exposes the session-owned map as a global. Requiring it as a module is
+-- also supported and makes the plugin usable in small test/profile harnesses.
+local native_map = type(rawget(_G, "map")) == "table" and rawget(_G, "map") or nil
+if not native_map then
+  local ok, mod = pcall(require, "map")
+  if ok and type(mod) == "table" then native_map = mod end
+end
+if native_map and (type(native_map.upsert_room) ~= "function"
+    or type(native_map.neighbourhood) ~= "function") then
+  native_map = nil
+end
 
 --------------------------------------------------------------------------------
 -- State
@@ -16,6 +36,22 @@ local map = {
   current_layer = "default",
   waypoints = {},       -- name -> room_id
 }
+
+local store_id_by_ext = {}
+local store_ext_by_id = {}
+local store_flags_by_ext = {}
+local owned_store_ids = {}
+local owned_store_exts = {}
+local persisted_owned_store_exts = {}
+local OWNED_ROOMS_META = "plugin.mapper.owned_room_ext_ids"
+-- Survives a plugin module reload so mapview cannot reuse a cache entry from a
+-- previous mapper instance whose write counter happened to have the same value.
+local store_write_version = (tonumber(rawget(_G, "__mapper_store_write_version")) or 0) + 1
+rawset(_G, "__mapper_store_write_version", store_write_version)
+local store_failure_reported = false
+local last_store_error = nil
+local store_unavailable_message = MAP_STORE_UNAVAILABLE
+local layer_z = {}
 
 local command_id = nil
 local roominfo_callback_id = nil
@@ -97,13 +133,380 @@ local function direction_to(connections, target)
 end
 
 --------------------------------------------------------------------------------
--- Persistence (requires store API - currently in-memory only)
+-- Persistence
 --------------------------------------------------------------------------------
 
--- Check if store API is available
 local has_store = (type(store) == "table" and type(store.get) == "function")
 
+local function area_key(area)
+  return area or ""
+end
+
+local function remember_layer(area, layer, z)
+  local key = area_key(area)
+  layer_z[key] = layer_z[key] or {}
+  layer_z[key][layer or "default"] = z or 0
+end
+
+local function z_for_layer(area, layer)
+  local key = area_key(area)
+  local layers = layer_z[key]
+  if not layers then
+    layers = { default = 0 }
+    layer_z[key] = layers
+  end
+  layer = layer or "default"
+  if layers[layer] ~= nil then return layers[layer] end
+  local next_z = 1
+  for _, z in pairs(layers) do
+    if z >= next_z then next_z = z + 1 end
+  end
+  layers[layer] = next_z
+  return next_z
+end
+
+local function virtual_flags(flags, virtual)
+  flags = tonumber(flags) or 0
+  local flag = native_map and native_map.FLAG_VIRTUAL or 1
+  local present = math.floor(flags / flag) % 2 == 1
+  if virtual and not present then return flags + flag end
+  if not virtual and present then return flags - flag end
+  return flags
+end
+
+local function store_must(value, err)
+  if value == nil then error(err or "native map operation failed", 0) end
+  return value
+end
+
+local function store_write_result(ok, err)
+  if ok then
+    store_failure_reported = false
+    return true
+  end
+  err = tostring(err or "native map operation failed")
+  last_store_error = err
+  local printed = false
+  if not store_failure_reported then
+    print("[mapper] map store write failed: " .. err)
+    store_failure_reported = true
+    printed = true
+  end
+  return false, err, printed
+end
+
+local function advance_store_version()
+  store_write_version = store_write_version + 1
+  rawset(_G, "__mapper_store_write_version", store_write_version)
+end
+
+local function store_room_layer(room)
+  local user_data = room.user_data
+  if type(user_data) == "table" then
+    if type(user_data.mapper) == "table" and type(user_data.mapper.layer) == "string" then
+      return user_data.mapper.layer
+    end
+    if type(user_data.legacy) == "table" and type(user_data.legacy.layer) == "string" then
+      return user_data.legacy.layer
+    end
+  end
+  if room.z == nil or room.z == 0 then return "default" end
+  return "z:" .. tostring(room.z)
+end
+
+local function store_room_owned(room)
+  local user_data = room.user_data
+  return type(user_data) == "table"
+    and (type(user_data.mapper) == "table" or type(user_data.legacy) == "table")
+end
+
+local function restore_owned_store_exts(value)
+  if type(value) ~= "string" then return end
+  for token in value:gmatch("[^,]+") do
+    local id = tonumber(token)
+    if id and id == math.floor(id) and tostring(id) == token then
+      owned_store_exts[token] = true
+      persisted_owned_store_exts[token] = true
+    end
+  end
+end
+
+local function encoded_owned_store_exts(extra_ext)
+  local seen, ext_ids = {}, {}
+  for ext_id in pairs(owned_store_exts) do
+    if not seen[ext_id] then seen[ext_id], ext_ids[#ext_ids + 1] = true, ext_id end
+  end
+  if extra_ext and not seen[extra_ext] then ext_ids[#ext_ids + 1] = extra_ext end
+  table.sort(ext_ids, function(a, b) return tonumber(a) < tonumber(b) end)
+  return table.concat(ext_ids, ",")
+end
+
+local function mark_ownership_index_persisted()
+  persisted_owned_store_exts = {}
+  for ext_id in pairs(owned_store_exts) do persisted_owned_store_exts[ext_id] = true end
+end
+
+local function numeric_ext_id(ext_id)
+  if type(ext_id) ~= "string" then return nil end
+  local id = tonumber(ext_id)
+  if not id or id ~= math.floor(id) or tostring(id) ~= ext_id then return nil end
+  return id
+end
+
+local function legacy_room_from_store(stored)
+  local id = numeric_ext_id(stored.ext_id)
+  if not id then return nil end
+  local layer = store_room_layer(stored)
+  local room = {
+    id = id,
+    name = stored.name or "Unknown",
+    area = stored.area,
+    exits = {},
+    connections = {},
+    x = stored.x or 0,
+    y = stored.y or 0,
+    layer = layer,
+    virtual = virtual_flags(stored.flags, true) == (stored.flags or 0),
+    last_seen = stored.last_seen or 0,
+    _store_z = stored.z or 0,
+  }
+  remember_layer(stored.area, layer, stored.z or 0)
+  for dir, exit in pairs(stored.exits or {}) do
+    room.exits[#room.exits + 1] = dir
+    local target_ext = exit.to_ext_id
+    if not target_ext and exit.to then target_ext = store_ext_by_id[exit.to] end
+    local target = numeric_ext_id(target_ext)
+    if target and target ~= id then room.connections[dir] = target end
+  end
+  table.sort(room.exits, dir_before)
+  return room
+end
+
+local function collect_store_room_ids()
+  local ids = {}
+  local seen = {}
+  local areas, areas_err = native_map.areas()
+  if areas == nil and areas_err ~= nil then error(areas_err, 0) end
+  if type(areas) == "table" then
+    for _, area in ipairs(areas) do
+      local area_ids, area_err = native_map.area_rooms(area.id)
+      if area_ids == nil and area_err ~= nil then error(area_err, 0) end
+      if type(area_ids) == "table" then
+        for _, id in ipairs(area_ids) do
+          if not seen[id] then seen[id], ids[#ids + 1] = true, id end
+        end
+      end
+    end
+  end
+  -- area_rooms cannot enumerate rooms without an area and find is capped at
+  -- 500. This seeds the working set; process_room recovers any omitted room by
+  -- external ID before it can be treated as new.
+  local found, find_err = native_map.find({ limit = 500 })
+  if found == nil and find_err ~= nil then error(find_err, 0) end
+  if type(found) == "table" then
+    for _, entry in ipairs(found) do
+      if not seen[entry.id] then seen[entry.id], ids[#ids + 1] = true, entry.id end
+    end
+  end
+  return ids
+end
+
+local function hydrate_from_store()
+  map.rooms, map.waypoints = {}, {}
+  store_id_by_ext, store_ext_by_id = {}, {}
+  store_flags_by_ext, owned_store_ids = {}, {}
+  owned_store_exts, persisted_owned_store_exts = {}, {}
+  layer_z = {}
+
+  -- find() has a hard 500-row cap. Keep a compact ownership index so clear can
+  -- still reach mapper rooms hidden behind unrelated or area-less records.
+  local meta_ok, owned_meta, meta_err = pcall(native_map.meta_get, OWNED_ROOMS_META)
+  if not meta_ok then error(owned_meta, 0) end
+  if owned_meta == nil and meta_err ~= nil then error(meta_err, 0) end
+  restore_owned_store_exts(owned_meta)
+
+  local stored_rooms = {}
+  for _, store_id in ipairs(collect_store_room_ids()) do
+    local stored, get_err = native_map.get_room(store_id)
+    if stored == nil and get_err ~= nil then error(get_err, 0) end
+    if stored then
+      stored_rooms[#stored_rooms + 1] = stored
+      if stored.ext_id then
+        store_id_by_ext[stored.ext_id] = store_id
+        store_ext_by_id[store_id] = stored.ext_id
+        store_flags_by_ext[stored.ext_id] = stored.flags or 0
+      end
+      if store_room_owned(stored) then
+        owned_store_ids[store_id] = true
+        if stored.ext_id and numeric_ext_id(stored.ext_id) then
+          owned_store_exts[stored.ext_id] = true
+        end
+      end
+    end
+  end
+  -- Resolve exit target IDs only after the external-id cache is complete.
+  for _, stored in ipairs(stored_rooms) do
+    local room = legacy_room_from_store(stored)
+    if room and not M.is_ignored(room.name) then map.rooms[room.id] = room end
+  end
+
+  local current_layer, layer_err = native_map.meta_get("legacy.current_layer")
+  if current_layer == nil and layer_err ~= nil then error(layer_err, 0) end
+  if type(current_layer) == "string" and current_layer ~= "" then
+    map.current_layer = current_layer
+  else
+    map.current_layer = "default"
+  end
+
+  local waypoints, waypoints_err = native_map.list_waypoints()
+  if waypoints == nil and waypoints_err ~= nil then error(waypoints_err, 0) end
+  if type(waypoints) == "table" then
+    for name, store_id in pairs(waypoints) do
+      local stored, get_err = native_map.get_room(store_id)
+      if stored == nil and get_err ~= nil then error(get_err, 0) end
+      local room_id = stored and numeric_ext_id(stored.ext_id)
+      if room_id then map.waypoints[name] = room_id end
+    end
+  end
+end
+
+local function legacy_store_snapshot()
+  if not has_store then return nil, false end
+  if type(store.load) == "function" then
+    local ok, err = pcall(store.load)
+    if not ok then error(err, 0) end
+  end
+  local ok, data = pcall(store.get)
+  if not ok then error(data, 0) end
+  if type(data) == "table" then return data, true end
+  return nil, data ~= nil
+end
+
+local function migrate_legacy_store()
+  local imported, imported_err = native_map.meta_get("plugin.mapper.legacy_imported")
+  if imported == nil and imported_err ~= nil then error(imported_err, 0) end
+  if imported == "1" then return end
+  local legacy_data, legacy_present = legacy_store_snapshot()
+  -- No argument is intentional: the native API loads this plugin's mapper
+  -- store itself. Passing store.get() would miss disk data not loaded yet.
+  local counts, err = native_map.import_legacy()
+  -- The native loader reports the same error for a missing file and one it
+  -- could not decode. Only treat it as absence when our own store snapshot
+  -- agrees that there was no legacy value to import.
+  local complete = counts
+    or (err == "legacy mapper data is unavailable" and not legacy_present)
+  if complete then
+    if counts and legacy_data and type(legacy_data.rooms) == "table" then
+      local old_index, index_err = native_map.meta_get(OWNED_ROOMS_META)
+      if old_index == nil and index_err ~= nil then error(index_err, 0) end
+      restore_owned_store_exts(old_index)
+      for key, room in pairs(legacy_data.rooms) do
+        if type(room) == "table" then
+          local value = room.id ~= nil and room.id or key
+          local ext_id
+          if type(value) == "string" and numeric_ext_id(value) then
+            ext_id = value
+          elseif type(value) == "number" and value == math.floor(value) then
+            ext_id = string.format("%.0f", value)
+          end
+          if ext_id then owned_store_exts[ext_id] = true end
+        end
+      end
+      local encoded = encoded_owned_store_exts()
+      if encoded ~= "" then
+        store_must(native_map.meta_set(OWNED_ROOMS_META, encoded))
+        mark_ownership_index_persisted()
+      end
+    end
+    store_must(native_map.meta_set("plugin.mapper.legacy_imported", "1"))
+  else
+    print("[mapper] legacy import failed: "
+      .. tostring(err or "native map operation failed") .. "; will retry next load")
+  end
+end
+
+local function write_room_to_store(room)
+  if not native_map then return true end
+  local ext_id = tostring(room.id)
+  local store_id = store_id_by_ext[ext_id]
+  local cached_store_id = store_id
+  if not store_id then
+    local lookup_ok, lookup_result, lookup_err = pcall(native_map.room_by_ext, ext_id)
+    if not lookup_ok then return store_write_result(false, lookup_result) end
+    if lookup_result == nil and lookup_err ~= nil then
+      return store_write_result(false, lookup_err)
+    end
+    store_id = lookup_result
+  end
+  local flags = store_flags_by_ext[ext_id]
+  local store_owned = store_id and owned_store_ids[store_id] == true or false
+  if store_id and (flags == nil or cached_store_id == nil) then
+    local get_ok, stored, get_err = pcall(native_map.get_room, store_id)
+    if not get_ok then return store_write_result(false, stored) end
+    if stored == nil and get_err ~= nil then return store_write_result(false, get_err) end
+    flags = stored and stored.flags or 0
+    store_owned = stored and store_room_owned(stored) or false
+  end
+  local will_own = store_id == nil or store_owned
+  local persist_ownership = will_own and not persisted_owned_store_exts[ext_id]
+  flags = virtual_flags(flags or 0, room.virtual)
+  local z = room._store_z
+  if z == nil then z = z_for_layer(room.area, room.layer) end
+
+  local ok, result, batch_err = pcall(native_map.batch, function()
+    local fields = {
+      ext_id = ext_id,
+      name = room.name or "Unknown",
+      flags = flags,
+      last_seen = room.last_seen or lera.time(),
+    }
+    if room.area then fields.area = room.area end
+    if not store_id then
+      fields.first_seen = room.last_seen or lera.time()
+      fields.user_data = { mapper = { layer = room.layer or "default" } }
+    end
+    local id = store_must(native_map.upsert_room(fields))
+    store_must(native_map.set_position(id, room.x or 0, room.y or 0, z))
+
+    local existing = store_must(native_map.exits(id))
+    local exit_set = {}
+    for _, dir in ipairs(room.exits or {}) do exit_set[dir] = true end
+    for _, exit in ipairs(existing) do
+      if not exit_set[exit.dir] then store_must(native_map.remove_exit(id, exit.dir)) end
+    end
+    for _, dir in ipairs(room.exits or {}) do
+      local destination = room.connections[dir]
+      local fields_for_exit = {}
+      if destination and destination ~= room.id then
+        fields_for_exit.to_ext = tostring(destination)
+      end
+      store_must(native_map.add_exit(id, dir, fields_for_exit))
+    end
+    if persist_ownership then
+      store_must(native_map.meta_set(OWNED_ROOMS_META, encoded_owned_store_exts(ext_id)))
+    end
+    return id
+  end)
+  if not ok or result == nil then
+    return store_write_result(false, ok and batch_err or result)
+  end
+
+  store_id_by_ext[ext_id] = result
+  store_ext_by_id[result] = ext_id
+  store_flags_by_ext[ext_id] = flags
+  if will_own then
+    owned_store_ids[result] = true
+    owned_store_exts[ext_id] = true
+    if persist_ownership then mark_ownership_index_persisted() end
+  end
+  room._store_z = z
+  advance_store_version()
+  store_write_result(true)
+  return true
+end
+
 local function save_map()
+  if native_map then return end
   if not has_store then return end
 
   local save_data = {
@@ -132,6 +535,25 @@ local function save_map()
 end
 
 local function load_map()
+  if native_map then
+    -- Opening the native store is lazy. Function presence alone cannot prove
+    -- that its database/schema is usable, so force one harmless read first.
+    local ok, stats, err = pcall(native_map.stats)
+    if ok and stats ~= nil then
+      local load_ok, load_err = pcall(function()
+        migrate_legacy_store()
+        hydrate_from_store()
+      end)
+      if load_ok then return end
+      ok, stats, err = false, load_err, nil
+    end
+    local reason = ok and err or stats
+    reason = tostring(reason or "native map operation failed")
+    store_unavailable_message = "map store unavailable (" .. reason
+      .. "); using legacy mapper.json"
+    native_map = nil
+    print("[mapper] " .. store_unavailable_message)
+  end
   if not has_store then return end
 
   store.load()
@@ -186,6 +608,27 @@ end
 -- Room Processing (fed by roominfo's GMCP Room.Info snapshot)
 --------------------------------------------------------------------------------
 
+local function hydrate_room_by_ext(room_id)
+  if not native_map then return nil end
+  local ext_id = tostring(room_id)
+  local lookup_ok, store_id, lookup_err = pcall(native_map.room_by_ext, ext_id)
+  if not lookup_ok then return nil, store_id end
+  if not store_id then return nil, lookup_err end
+  local get_ok, stored, get_err = pcall(native_map.get_room, store_id)
+  if not get_ok then return nil, stored end
+  if not stored then return nil, get_err end
+  store_id_by_ext[ext_id] = store_id
+  store_ext_by_id[store_id] = ext_id
+  store_flags_by_ext[ext_id] = stored.flags or 0
+  if store_room_owned(stored) then
+    owned_store_ids[store_id] = true
+    owned_store_exts[ext_id] = true
+  end
+  local room = legacy_room_from_store(stored)
+  if room and not M.is_ignored(room.name) then map.rooms[room_id] = room end
+  return room
+end
+
 -- Core room processing logic - called when we detect a room change
 local function process_room(rid, name, exits, destinations, area)
   if not rid or rid == 0 then return end
@@ -208,6 +651,19 @@ local function process_room(rid, name, exits, destinations, area)
 
   -- Get or create room
   local room = map.rooms[rid]
+  -- area_rooms cannot enumerate area-less rooms and find is capped at 500.
+  -- Recover a single omitted room before deciding this external ID is new, so
+  -- its persisted position is never replaced with a fresh origin.
+  if not room then
+    local hydration_err
+    room, hydration_err = hydrate_room_by_ext(rid)
+    -- A failed lookup is not proof that the room is new. Abort this snapshot
+    -- rather than assigning an origin and overwriting a persisted position.
+    if hydration_err ~= nil then
+      store_write_result(false, hydration_err)
+      return
+    end
+  end
   local is_new_room = (room == nil)
 
   if not room then
@@ -306,6 +762,11 @@ local function process_room(rid, name, exits, destinations, area)
   if room.layer then
     map.current_layer = room.layer
   end
+
+  -- The native store is authoritative and is updated on every Room.Info
+  -- change. Multiple coordinates may intentionally collide; the store keeps
+  -- every room and mapview resolves a display winner per cell at render time.
+  write_room_to_store(room)
 end
 
 --------------------------------------------------------------------------------
@@ -383,6 +844,8 @@ local function handle_map_command(args)
     print("[mapper] Waypoints: " .. s.waypoints)
     print("[mapper] Layers: " .. #s.layers)
     print("[mapper] Mapping: always on")
+    if s.store_error then print("[mapper] Last map store error: " .. s.store_error) end
+    if not native_map then print("[mapper] " .. store_unavailable_message) end
 
   elseif cmd == "clear" then
     print("[mapper] Are you sure? Type: /map clear confirm")
@@ -763,6 +1226,31 @@ function M.set_waypoint(name, room_id)
     print("[mapper] Room not found")
     return false
   end
+  if native_map then
+    local store_id = store_id_by_ext[tostring(room_id)]
+    if not store_id then
+      local written, err, printed = write_room_to_store(room)
+      if not written then
+        if not printed then
+          print("[mapper] Waypoint '" .. name .. "' was not set: " .. tostring(err))
+        end
+        return false
+      end
+      store_id = store_id_by_ext[tostring(room_id)]
+    end
+    local ok, result, batch_err = pcall(native_map.batch, function()
+      return store_must(native_map.set_waypoint(name, store_id))
+    end)
+    if not ok or not result then
+      local _, err, printed = store_write_result(false, ok and batch_err or result)
+      if not printed then
+        print("[mapper] Waypoint '" .. name .. "' was not set: " .. err)
+      end
+      return false
+    end
+    advance_store_version()
+    store_write_result(true)
+  end
   map.waypoints[name] = room_id
   save_map()
   print("[mapper] Waypoint '" .. name .. "' set to: " .. room.name)
@@ -771,6 +1259,20 @@ end
 
 function M.remove_waypoint(name)
   if map.waypoints[name] then
+    if native_map then
+      local ok, result, batch_err = pcall(native_map.batch, function()
+        return store_must(native_map.delete_waypoint(name))
+      end)
+      if not ok or not result then
+        local _, err, printed = store_write_result(false, ok and batch_err or result)
+        if not printed then
+          print("[mapper] Waypoint '" .. name .. "' was not removed: " .. err)
+        end
+        return false
+      end
+      advance_store_version()
+      store_write_result(true)
+    end
     map.waypoints[name] = nil
     save_map()
     print("[mapper] Waypoint '" .. name .. "' removed")
@@ -852,6 +1354,62 @@ function M.get_layer()
   return map.current_layer
 end
 
+-- Native-store surface used by mapview. The monotonic version changes after
+-- every mapper write; map.stats() has counts but no mutation revision, and a
+-- count-only cache key would miss coordinate, exit and freshness updates.
+function M.store_available()
+  return native_map ~= nil
+end
+
+function M.store_version()
+  return store_write_version
+end
+
+function M.store_viewport(room_id, half_x, half_y)
+  if not native_map then return nil end
+  local ext_id = tostring(room_id)
+  local store_id = store_id_by_ext[ext_id]
+  if not store_id then
+    local ok, value, err = pcall(native_map.room_by_ext, ext_id)
+    if not ok or (value == nil and err ~= nil) then
+      last_store_error = tostring(ok and err or value or "native map operation failed")
+      return nil
+    end
+    store_id = value
+  end
+  if not store_id then return nil end
+  local get_ok, current, get_err = pcall(native_map.get_room, store_id)
+  if not get_ok or (current == nil and get_err ~= nil) then
+    last_store_error = tostring(get_ok and get_err or current or "native map operation failed")
+    return nil
+  end
+  if not current or current.x == nil or current.y == nil or current.z == nil then return nil end
+  half_x = math.max(0, math.floor(tonumber(half_x) or 0))
+  half_y = math.max(0, math.floor(tonumber(half_y) or 0))
+  -- Cardinal paths can need half_x + half_y hops to reach a viewport corner.
+  -- Bound pathological pane sizes while remaining generous for normal panes.
+  local steps = math.min(half_x + half_y, 128)
+  local query_ok, result, query_err = pcall(native_map.neighbourhood, store_id, steps,
+    { both_ways = true, max_rooms = 2000 })
+  if not query_ok or (result == nil and query_err ~= nil) then
+    last_store_error = tostring(query_ok and query_err or result or "native map operation failed")
+    return nil
+  end
+  if not result then return nil end
+  local rooms = {}
+  for _, room in ipairs(result.rooms or {}) do
+    if room.area == current.area and room.z == current.z
+        and room.x ~= nil and room.y ~= nil
+        and room.x >= current.x - half_x and room.x <= current.x + half_x
+        and room.y >= current.y - half_y and room.y <= current.y + half_y then
+      rooms[#rooms + 1] = room
+    end
+  end
+  -- A truncated neighbourhood is still the nearest connected prefix and is
+  -- safe to render; the overlay deliberately does not surface the flag.
+  return { current = current, rooms = rooms, truncated = result.truncated }
+end
+
 -- Find rooms by name
 function M.find(name_pattern)
   local results = {}
@@ -870,6 +1428,10 @@ function M.mark_virtual(room_id)
   local room = map.rooms[room_id]
   if room then
     room.virtual = true
+    if native_map and not write_room_to_store(room) then
+      room.virtual = false
+      return false
+    end
     save_map()
     print("[mapper] Marked as virtual: " .. room.name)
     return true
@@ -883,6 +1445,10 @@ function M.unmark_virtual(room_id)
   local room = map.rooms[room_id]
   if room then
     room.virtual = false
+    if native_map and not write_room_to_store(room) then
+      room.virtual = true
+      return false
+    end
     save_map()
     return true
   end
@@ -891,12 +1457,88 @@ end
 
 -- Clear all map data
 function M.clear()
+  if native_map then
+    local ids = {}
+    for id in pairs(owned_store_ids) do
+      ids[#ids + 1] = { id = id, ext_id = store_ext_by_id[id] }
+    end
+    local owned_ext_ids = {}
+    for ext_id in pairs(owned_store_exts) do owned_ext_ids[#owned_ext_ids + 1] = ext_id end
+    local waypoint_names = {}
+    for name in pairs(map.waypoints) do waypoint_names[#waypoint_names + 1] = name end
+    local ok, result, batch_err = pcall(native_map.batch, function()
+      for _, name in ipairs(waypoint_names) do
+        store_must(native_map.delete_waypoint(name))
+      end
+      local deleted = {}
+      local function delete_owned(id, expected_ext)
+        if deleted[id] or not expected_ext then return end
+        local stored, get_err = native_map.get_room(id)
+        if not stored then
+          if get_err then error(get_err, 0) end
+          return
+        end
+        -- Numeric row IDs are not stable ownership tokens in a shared store.
+        -- Validate both the external identity and mapper user_data before delete.
+        if stored.ext_id == expected_ext and store_room_owned(stored) then
+          store_must(native_map.delete_room(id))
+          deleted[id] = true
+        end
+      end
+      for _, ext_id in ipairs(owned_ext_ids) do
+        local id, lookup_err = native_map.room_by_ext(ext_id)
+        if id then delete_owned(id, ext_id)
+        elseif lookup_err then error(lookup_err, 0) end
+      end
+      for _, entry in ipairs(ids) do
+        delete_owned(entry.id, entry.ext_id)
+      end
+      -- Removing the first page exposes later area-less owned rooms to find().
+      -- Repeat until the capped query contains no more mapper-owned records.
+      while true do
+        local found, find_err = native_map.find({ limit = 500 })
+        store_must(found, find_err)
+        local discovered = {}
+        for _, entry in ipairs(found) do
+          local stored, get_err = native_map.get_room(entry.id)
+          if stored and store_room_owned(stored) and stored.ext_id then
+            discovered[#discovered + 1] = { id = entry.id, ext_id = stored.ext_id }
+          elseif not stored and get_err then
+            error(get_err, 0)
+          end
+        end
+        if #discovered == 0 then break end
+        for _, entry in ipairs(discovered) do delete_owned(entry.id, entry.ext_id) end
+      end
+      store_must(native_map.meta_set(OWNED_ROOMS_META, nil))
+      -- Remove the short-lived numeric-row ownership format used by early
+      -- development builds; row IDs are unsafe ownership tokens.
+      store_must(native_map.meta_set("plugin.mapper.owned_room_ids", nil))
+      store_must(native_map.meta_set("legacy.current_layer", nil))
+      store_must(native_map.meta_set("legacy_layers", nil))
+      -- Keep the one-time check completed: otherwise the untouched old
+      -- mapper.json would silently repopulate the map on the next load.
+      store_must(native_map.meta_set("plugin.mapper.legacy_imported", "1"))
+      return true
+    end)
+    if not ok or not result then
+      store_write_result(false, ok and batch_err or result)
+      return false
+    end
+    advance_store_version()
+    store_write_result(true)
+    store_id_by_ext, store_ext_by_id = {}, {}
+    store_flags_by_ext, owned_store_ids = {}, {}
+    owned_store_exts, persisted_owned_store_exts = {}, {}
+    layer_z = {}
+  end
   map.rooms = {}
   map.current_room_id = nil
   map.current_layer = "default"
   map.waypoints = {}
   save_map()
   print("[mapper] Map cleared")
+  return true
 end
 
 -- Export/stats
@@ -943,6 +1585,7 @@ function M.stats()
     current_layer = map.current_layer,
     current_room_id = map.current_room_id,
     mapping_mode = true,
+    store_error = last_store_error,
   }
 end
 
@@ -1021,6 +1664,7 @@ function M.on_load()
 end
 
 function M.on_unload()
+  local saved_legacy = native_map == nil
   save_map()
 
   -- Unregister roominfo callback
@@ -1034,7 +1678,7 @@ function M.on_unload()
 
   unregister_command()
 
-  print("[mapper] Saved and unloaded")
+  print(saved_legacy and "[mapper] Saved and unloaded" or "[mapper] Unloaded")
 end
 
 return M

@@ -1,6 +1,10 @@
 -- Mapview Plugin for Lera
--- Hybrid visualization combining minimap (real-time ASCII) and mapper (persistent DB)
--- Uses color to show: mapped vs unmapped, freshness, mobs, players, waypoints
+-- Hybrid visualization combining minimap (real-time ASCII), mapper compatibility
+-- data, and the native map store's known-room overlay.
+-- Uses color to show: mapped vs unmapped, known, freshness, mobs, players,
+-- waypoints and connecting exits.
+-- The known overlay requires lundmark/lera#140's native Map API and disappears
+-- cleanly on older builds while the original hybrid view keeps working.
 
 local M = {}
 M.name = "mapview"
@@ -17,9 +21,13 @@ local settings = {
   show_freshness = true,
   show_waypoints = true,
   show_unmapped = true,
+  show_known = true,
 }
 
 local command_id = nil
+local overlay_cache = { key = nil, value = nil }
+local MAP_STORE_UNAVAILABLE = "map store unavailable (needs a Lera build with "
+  .. "the native map module); using legacy mapper.json"
 
 -- Rows the contents list will not take from the map, however crowded the room.
 local LINES_RESERVED_FOR_MAP = 3
@@ -63,6 +71,10 @@ local colors = {
 
   -- Unmapped (visible in minimap but not in mapper DB)
   unmapped_fg = {70, 70, 80},     -- dark gray
+
+  -- Known in the persistent store but outside the MUD's visible Room.Map.
+  known_fg = {70, 130, 120},      -- muted teal-green
+  known_corridor_fg = {50, 90, 85}, -- dimmer matching teal
 
   -- Mobs (overrides freshness when mobs present). One colour only: a grid cell
   -- carries a single m glyph however many monsters stand there, so the protocol
@@ -318,6 +330,179 @@ local function get_position_info(row, col, char, position_to_room, mapper, waypo
 end
 
 --------------------------------------------------------------------------------
+-- Known-room store overlay
+--------------------------------------------------------------------------------
+
+local corridor_glyphs = {
+  n = "|", s = "|", e = "-", w = "-",
+  ne = "/", sw = "/", nw = "\\", se = "\\",
+}
+
+local function cell_key(row, col)
+  return row .. "," .. col
+end
+
+local function numeric_ext_id(ext_id)
+  if type(ext_id) ~= "string" then return nil end
+  local id = tonumber(ext_id)
+  if not id or id ~= math.floor(id) or tostring(id) ~= ext_id then return nil end
+  return id
+end
+
+local function has_virtual_flag(flags)
+  -- map.FLAG_VIRTUAL is part of the pinned Map API and has value 1.
+  return math.floor(tonumber(flags) or 0) % 2 == 1
+end
+
+-- Pads the MUD grid around @ to the available pane, then overlays native-store
+-- rooms and exits only into blank cells. The source query is cached by the
+-- mapper's monotonic write version, current room and viewport size; rebuilding
+-- the cheap character grid does not re-query the store.
+local function build_known_overlay(minimap_lines, player_pos, position_to_room,
+                                   mapper, current_room_id, width, height)
+  if not settings.show_known or not player_pos or not current_room_id
+      or not mapper or not mapper.store_available or not mapper.store_available()
+      or not mapper.store_viewport or not mapper.store_version
+      or width <= 0 or height <= 0 then
+    return nil
+  end
+
+  local raw_width = 0
+  for _, line in ipairs(minimap_lines) do
+    if #line > raw_width then raw_width = #line end
+  end
+  local grid_width = math.max(raw_width, width)
+  local grid_height = math.max(#minimap_lines, height)
+  local center_row = math.floor((grid_height + 1) / 2)
+  local center_col = math.floor((grid_width + 1) / 2)
+  local top = math.max(0, center_row - player_pos.row)
+  local left = math.max(0, center_col - player_pos.col)
+  if top + #minimap_lines > grid_height then grid_height = top + #minimap_lines end
+  if left + raw_width > grid_width then grid_width = left + raw_width end
+
+  local grid = {}
+  for row = 1, grid_height do
+    grid[row] = {}
+    for col = 1, grid_width do grid[row][col] = " " end
+  end
+  for raw_row, line in ipairs(minimap_lines) do
+    for raw_col = 1, #line do
+      grid[raw_row + top][raw_col + left] = line:sub(raw_col, raw_col)
+    end
+  end
+
+  local shifted_positions = {}
+  local shown_room_ids = {[current_room_id] = true}
+  local shown_cells = {}
+  for key, room_id in pairs(position_to_room or {}) do
+    local raw_row, raw_col = key:match("^(%d+),(%d+)$")
+    if raw_row then
+      local shifted_key = cell_key(tonumber(raw_row) + top, tonumber(raw_col) + left)
+      shifted_positions[shifted_key] = room_id
+      shown_room_ids[room_id] = true
+      shown_cells[room_id] = shifted_key
+    end
+  end
+
+  local version = mapper.store_version()
+  local cache_key = table.concat({tostring(current_room_id), tostring(version),
+    tostring(grid_width), tostring(grid_height)}, ":")
+  local cache_hit = overlay_cache.key == cache_key
+  local viewport = cache_hit and overlay_cache.value or nil
+  if not cache_hit then
+    local half_x = math.floor((grid_width + 1) / 4) + 1
+    local half_y = math.floor((grid_height + 1) / 4) + 1
+    viewport = mapper.store_viewport(current_room_id, half_x, half_y)
+    overlay_cache.key, overlay_cache.value = cache_key, viewport or false
+  end
+  if viewport == false then viewport = nil end
+  if not viewport or not viewport.current then return nil end
+
+  local current = viewport.current
+  if current.x == nil or current.y == nil or current.z == nil then return nil end
+  local player_row, player_col = player_pos.row + top, player_pos.col + left
+  local candidates = {}
+  local shown_store_rooms, shown_store_positions = {}, {}
+  for _, room in ipairs(viewport.rooms or {}) do
+    -- store_viewport filters to the current z. Keep this guard so a bad
+    -- provider or stale test double can never leak another floor into the pane.
+    local ext_id = numeric_ext_id(room.ext_id)
+    if not has_virtual_flag(room.flags) and ext_id and shown_room_ids[ext_id] then
+      local key = shown_cells[ext_id]
+      if key then
+        local row, col = key:match("^(%d+),(%d+)$")
+        shown_store_rooms[room.id] = room
+        shown_store_positions[room.id] = { row = tonumber(row), col = tonumber(col) }
+      end
+    elseif not has_virtual_flag(room.flags)
+        and room.x ~= nil and room.y ~= nil and room.z == current.z then
+      local row = player_row + (room.y - current.y) * 2
+      local col = player_col + (room.x - current.x) * 2
+      if row >= 1 and row <= grid_height and col >= 1 and col <= grid_width then
+        local key = cell_key(row, col)
+        if candidates[key] == nil then
+          candidates[key] = room
+        else
+          -- Query rooms have no freshness field. More than one room at a cell
+          -- has no honest winner, so leave that cell unresolved.
+          candidates[key] = false
+        end
+      end
+    end
+  end
+
+  local overlay_cells = {}
+  local selected, positions, overlaid_rooms = {}, {}, {}
+  for id, room in pairs(shown_store_rooms) do
+    selected[id] = room
+    positions[id] = shown_store_positions[id]
+  end
+  for key, room in pairs(candidates) do
+    if room then
+      local row, col = key:match("^(%d+),(%d+)$")
+      row, col = tonumber(row), tonumber(col)
+      if grid[row][col] == " " then
+        selected[room.id] = room
+        positions[room.id] = { row = row, col = col }
+        grid[row][col] = "O"
+        overlay_cells[key] = "room"
+        overlaid_rooms[room.id] = true
+      end
+    end
+  end
+
+  -- Draw a corridor only for a spatially matching resolved edge with at least
+  -- one overlaid endpoint. This covers known-known and shown-known links without
+  -- inventing geometry for unresolved/custom exits.
+  for id, room in pairs(selected) do
+    local source = positions[id]
+    for _, exit in ipairs(room.exits or {}) do
+      local offset = direction_offsets[exit.dir]
+      local target = exit.to and positions[exit.to] or nil
+      if offset and target
+          and target.row == source.row + offset[1]
+          and target.col == source.col + offset[2]
+          and (overlaid_rooms[id] or overlaid_rooms[exit.to]) then
+        local row = source.row + offset[1] / 2
+        local col = source.col + offset[2] / 2
+        if grid[row][col] == " " then
+          grid[row][col] = corridor_glyphs[exit.dir]
+          overlay_cells[cell_key(row, col)] = "corridor"
+        end
+      end
+    end
+  end
+
+  local lines = {}
+  for row = 1, grid_height do lines[row] = table.concat(grid[row]) end
+  return {
+    lines = lines,
+    overlay_cells = overlay_cells,
+    position_to_room = shifted_positions,
+  }
+end
+
+--------------------------------------------------------------------------------
 -- Rendering
 --------------------------------------------------------------------------------
 
@@ -394,38 +579,17 @@ function M.render(rect, opts)
     end
   end
 
-  -- Build colored output lines
-  local output_lines = {}
+  -- Retain the plain base lines until the overlay decision is known. Colouring
+  -- them now would be wasted whenever the overlay replaces the grid below.
+  local base_lines = {}
   local max_width = 0
 
-  for row_idx, raw_line in ipairs(minimap_lines) do
+  for _, raw_line in ipairs(minimap_lines) do
     local stripped = raw_line:match("^(.-)%s*$") or raw_line
-
     if #stripped > max_width then
       max_width = #stripped
     end
-
-    local colored_line = ""
-    for col_idx = 1, #stripped do
-      local char = stripped:sub(col_idx, col_idx)
-      local actual_col = col_idx
-
-      if char == " " then
-        colored_line = colored_line .. " "
-      else
-        local info = get_position_info(row_idx, actual_col, char, position_to_room,
-                                       mapper, waypoint_rooms, minimap)
-
-        if info.fg or info.bg then
-          -- Use the original char from minimap (preserves mob counts, etc)
-          colored_line = colored_line .. colorize(info.char, info.fg, info.bg)
-        else
-          colored_line = colored_line .. char
-        end
-      end
-    end
-
-    table.insert(output_lines, colored_line)
+    base_lines[#base_lines + 1] = stripped
   end
 
   -- Build info lines first (so we know how much space they need)
@@ -569,7 +733,7 @@ function M.render(rect, opts)
   -- top. Contents get whatever is left after the fixed lines, minus a few rows
   -- kept for the map, and the remainder collapses into a "+N more" marker.
   if #contents > 0 then
-    local reserved = math.min(#output_lines, LINES_RESERVED_FOR_MAP)
+    local reserved = math.min(#base_lines, LINES_RESERVED_FOR_MAP)
     local budget = rh - #info_lines - reserved
     if budget >= 1 then
       local shown = #contents
@@ -593,6 +757,38 @@ function M.render(rect, opts)
   -- above this pane.
   local info_height = math.min(#info_lines, rh)
   local map_area_height = rh - info_height
+
+  local overlay = build_known_overlay(minimap_lines, player_pos, position_to_room,
+                                      mapper, current_room_id, rw, map_area_height)
+  local grid_lines = overlay and overlay.lines or base_lines
+  local grid_positions = overlay and overlay.position_to_room or position_to_room
+  local output_lines = {}
+  max_width = 0
+  for row_idx, line in ipairs(grid_lines) do
+    if #line > max_width then max_width = #line end
+    local colored_line = ""
+    for col_idx = 1, #line do
+      local char = line:sub(col_idx, col_idx)
+      local kind = overlay and overlay.overlay_cells[cell_key(row_idx, col_idx)] or nil
+      if kind == "room" then
+        colored_line = colored_line .. colorize(char, colors.known_fg, nil)
+      elseif kind == "corridor" then
+        colored_line = colored_line .. colorize(char, colors.known_corridor_fg, nil)
+      elseif char == " " then
+        colored_line = colored_line .. " "
+      else
+        local info = get_position_info(row_idx, col_idx, char,
+          grid_positions, mapper, waypoint_rooms, minimap)
+        if info.fg or info.bg then
+          colored_line = colored_line .. colorize(info.char, info.fg, info.bg)
+        else
+          colored_line = colored_line .. char
+        end
+      end
+    end
+    output_lines[#output_lines + 1] = colored_line
+  end
+
   local map_height = #output_lines
   local y_offset = math.max(0, math.floor((map_area_height - map_height) / 2))
   local x_offset = math.max(0, math.floor((rw - max_width) / 2))
@@ -640,6 +836,15 @@ local function handle_command(args)
     settings.show_unmapped = not settings.show_unmapped
     print("[mapview] Unmapped room colors: " .. (settings.show_unmapped and "ON" or "OFF"))
 
+  elseif cmd == "known" then
+    local value = args[2]
+    if value ~= "on" and value ~= "off" then
+      print("[mapview] Usage: /mapview known on|off")
+      return
+    end
+    settings.show_known = value == "on"
+    print("[mapview] Known-room overlay: " .. (settings.show_known and "ON" or "OFF"))
+
   elseif cmd == "status" or cmd == "debug" then
     print("[mapview] Settings:")
     print("  Mob colors: " .. (settings.show_mobs and "ON" or "OFF"))
@@ -647,12 +852,18 @@ local function handle_command(args)
     print("  Freshness colors: " .. (settings.show_freshness and "ON" or "OFF"))
     print("  Waypoint colors: " .. (settings.show_waypoints and "ON" or "OFF"))
     print("  Unmapped colors: " .. (settings.show_unmapped and "ON" or "OFF"))
+    print("  Known-room overlay: " .. (settings.show_known and "ON" or "OFF"))
 
     local minimap = plugin.get("minimap")
     local mapper = plugin.get("mapper")
     local roominfo = plugin.get("roominfo")
     print("  Minimap: " .. (minimap and minimap.has_map() and "available" or "unavailable"))
     print("  Mapper: " .. (mapper and "available" or "unavailable"))
+
+    if cmd == "debug" and (not mapper or not mapper.store_available
+        or not mapper.store_available()) then
+      print("  " .. MAP_STORE_UNAVAILABLE)
+    end
 
     -- Debug info for correlation
     if cmd == "debug" then
@@ -713,6 +924,8 @@ local function handle_command(args)
     print("  Dim blue-gray - visited within the hour")
     print("  Very dim gray - old room (< 24 hr)")
     print("  Dark gray - unmapped (visible but not explored)")
+    print("  Muted teal - known in the map store but outside the MUD map")
+    print("  Dim teal - connecting exits for known rooms")
     print("  Pale yellow - rooms with monsters")
     print("  Purple background - waypoint")
     print("")
@@ -729,6 +942,7 @@ local function handle_command(args)
     print("  /mapview freshness - Toggle freshness coloring")
     print("  /mapview waypoints - Toggle waypoint highlighting")
     print("  /mapview unmapped  - Toggle unmapped room coloring")
+    print("  /mapview known on|off - Show or hide stored rooms beyond the MUD map")
     print("  /mapview status    - Show current settings")
   end
 end
@@ -750,11 +964,11 @@ function M.on_load()
   if command then
     local id, err = command.register({
       name = "/mapview",
-      usage = "/mapview [mobs|players|freshness|waypoints|unmapped|status]",
+      usage = "/mapview [mobs|players|freshness|waypoints|unmapped|known on|off|status]",
       summary = "Hybrid minimap/mapper visualization",
       description = "Draws the MUD's own minimap with mapper data overlaid: "
         .. "mob and player coloring, room freshness, waypoint highlighting and "
-        .. "unmapped rooms, each toggled independently.",
+        .. "unmapped rooms, plus dim known rooms from the native map store.",
       accepts_args = true,
       handler = function(args)
         local words = {}
