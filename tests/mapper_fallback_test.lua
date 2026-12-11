@@ -133,6 +133,10 @@ check("late hydration failure does not expose a partial native map",
   mapper.get_room(77) and mapper.get_room(77).x == 9,
   mapper.get_room(77) and mapper.get_room(77).x)
 
+mapper.on_unload()
+check("legacy unload still reports its save",
+  output[#output] == "[mapper] Saved and unloaded", output[#output])
+
 print = real_print
 if failures > 0 then os.exit(1) end
 print("ALL PASS")

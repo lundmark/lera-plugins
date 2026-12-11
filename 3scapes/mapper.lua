@@ -371,28 +371,31 @@ local function hydrate_from_store()
 end
 
 local function legacy_store_snapshot()
-  if not has_store then return nil end
+  if not has_store then return nil, false end
   if type(store.load) == "function" then
     local ok, err = pcall(store.load)
     if not ok then error(err, 0) end
   end
   local ok, data = pcall(store.get)
   if not ok then error(data, 0) end
-  if type(data) == "table" then return data end
-  return nil
+  if type(data) == "table" then return data, true end
+  return nil, data ~= nil
 end
 
 local function migrate_legacy_store()
   local imported, imported_err = native_map.meta_get("plugin.mapper.legacy_imported")
   if imported == nil and imported_err ~= nil then error(imported_err, 0) end
   if imported == "1" then return end
-  local legacy_data = legacy_store_snapshot()
+  local legacy_data, legacy_present = legacy_store_snapshot()
   -- No argument is intentional: the native API loads this plugin's mapper
   -- store itself. Passing store.get() would miss disk data not loaded yet.
   local counts, err = native_map.import_legacy()
-  -- Absence is also a completed one-time check. Other failures remain
-  -- retryable, while a mapper.json that existed was imported before marking.
-  if counts or err == "legacy mapper data is unavailable" then
+  -- The native loader reports the same error for a missing file and one it
+  -- could not decode. Only treat it as absence when our own store snapshot
+  -- agrees that there was no legacy value to import.
+  local complete = counts
+    or (err == "legacy mapper data is unavailable" and not legacy_present)
+  if complete then
     if counts and legacy_data and type(legacy_data.rooms) == "table" then
       local old_index, index_err = native_map.meta_get(OWNED_ROOMS_META)
       if old_index == nil and index_err ~= nil then error(index_err, 0) end
@@ -416,6 +419,9 @@ local function migrate_legacy_store()
       end
     end
     store_must(native_map.meta_set("plugin.mapper.legacy_imported", "1"))
+  else
+    print("[mapper] legacy import failed: "
+      .. tostring(err or "native map operation failed") .. "; will retry next load")
   end
 end
 
@@ -1361,19 +1367,34 @@ end
 
 function M.store_viewport(room_id, half_x, half_y)
   if not native_map then return nil end
-  local store_id = store_id_by_ext[tostring(room_id)]
-    or native_map.room_by_ext(tostring(room_id))
+  local ext_id = tostring(room_id)
+  local store_id = store_id_by_ext[ext_id]
+  if not store_id then
+    local ok, value, err = pcall(native_map.room_by_ext, ext_id)
+    if not ok or (value == nil and err ~= nil) then
+      last_store_error = tostring(ok and err or value or "native map operation failed")
+      return nil
+    end
+    store_id = value
+  end
   if not store_id then return nil end
-  local current = native_map.get_room(store_id)
-  if not current or not current.area or current.x == nil or current.y == nil
-      or current.z == nil then return nil end
+  local get_ok, current, get_err = pcall(native_map.get_room, store_id)
+  if not get_ok or (current == nil and get_err ~= nil) then
+    last_store_error = tostring(get_ok and get_err or current or "native map operation failed")
+    return nil
+  end
+  if not current or current.x == nil or current.y == nil or current.z == nil then return nil end
   half_x = math.max(0, math.floor(tonumber(half_x) or 0))
   half_y = math.max(0, math.floor(tonumber(half_y) or 0))
   -- Cardinal paths can need half_x + half_y hops to reach a viewport corner.
   -- Bound pathological pane sizes while remaining generous for normal panes.
   local steps = math.min(half_x + half_y, 128)
-  local result = native_map.neighbourhood(store_id, steps,
+  local query_ok, result, query_err = pcall(native_map.neighbourhood, store_id, steps,
     { both_ways = true, max_rooms = 2000 })
+  if not query_ok or (result == nil and query_err ~= nil) then
+    last_store_error = tostring(query_ok and query_err or result or "native map operation failed")
+    return nil
+  end
   if not result then return nil end
   local rooms = {}
   for _, room in ipairs(result.rooms or {}) do
@@ -1643,6 +1664,7 @@ function M.on_load()
 end
 
 function M.on_unload()
+  local saved_legacy = native_map == nil
   save_map()
 
   -- Unregister roominfo callback
@@ -1656,7 +1678,7 @@ function M.on_unload()
 
   unregister_command()
 
-  print("[mapper] Saved and unloaded")
+  print(saved_legacy and "[mapper] Saved and unloaded" or "[mapper] Unloaded")
 end
 
 return M

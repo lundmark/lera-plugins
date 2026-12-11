@@ -132,6 +132,42 @@ check("clear keeps import completed to prevent old data returning",
   native.meta_get("plugin.mapper.legacy_imported") == "1",
   native.meta_get("plugin.mapper.legacy_imported"))
 
+-- "Unavailable" from the native importer is ambiguous: an absent file and a
+-- present file the importer could not decode both return it. A snapshot that
+-- did find legacy data makes the latter retryable and visible.
+legacy_store = { rooms = "malformed" }
+native = fake_map.new()
+local import_attempts = 0
+native.import_legacy = function()
+  import_attempts = import_attempts + 1
+  return nil, "legacy mapper data is unavailable"
+end
+local migration_output = {}
+local migration_real_print = print
+print = function(...)
+  local parts = {}
+  for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+  migration_output[#migration_output + 1] = table.concat(parts, " ")
+end
+mapper = load_mapper(native)
+mapper.on_unload()
+mapper = load_mapper(native)
+print = migration_real_print
+local migration_failures = 0
+for _, line in ipairs(migration_output) do
+  if line == "[mapper] legacy import failed: legacy mapper data is unavailable; will retry next load" then
+    migration_failures = migration_failures + 1
+  end
+end
+check("failed present legacy import is not marked complete",
+  native.meta_get("plugin.mapper.legacy_imported") == nil,
+  native.meta_get("plugin.mapper.legacy_imported"))
+check("failed present legacy import reports each retry clearly",
+  migration_failures == 2, migration_failures)
+check("failed present legacy import retries on reload", import_attempts == 2,
+  import_attempts)
+legacy_store = nil
+
 -- No-argument import reads the mapper plugin store. Completion metadata keeps
 -- subsequent loads from needlessly invoking even the idempotent importer.
 ri.id, ri.name = nil, nil
@@ -217,6 +253,44 @@ check("fake neighbourhood matches native query-exit fields exactly",
     and query_exit.door ~= nil and query_exit.id == nil
     and query_exit.from == nil and query_exit.user_data == nil,
   unexpected_exit)
+
+-- Rooms without an area still share an area value (nil) and belong in the
+-- connected viewport overlay.
+native = fake_map.new()
+local area_less_center = assert(native.add_room({ ext_id = "911", name = "Nowhere",
+  x = 0, y = 0, z = 0 }))
+local area_less_east = assert(native.add_room({ ext_id = "912", name = "Elsewhere",
+  x = 1, y = 0, z = 0 }))
+assert(native.add_exit(area_less_center, "e", { to = area_less_east }))
+mapper = load_mapper(native)
+local area_less_viewport = mapper.store_viewport(911, 2, 2)
+local area_less_found = {}
+for _, room in ipairs(area_less_viewport and area_less_viewport.rooms or {}) do
+  area_less_found[room.ext_id] = true
+end
+check("viewport includes connected rooms without an area",
+  area_less_viewport ~= nil and area_less_found["911"] and area_less_found["912"],
+  area_less_viewport)
+
+-- Viewport reads are best-effort rendering data. Retain the error for /map
+-- stats, but do not print every time the pane redraws.
+native.neighbourhood = function() return nil, "viewport read denied" end
+local read_output = {}
+local read_real_print = print
+print = function(...)
+  local parts = {}
+  for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+  read_output[#read_output + 1] = table.concat(parts, " ")
+end
+local failed_viewport = mapper.store_viewport(911, 2, 2)
+mapper.on_unload()
+print = read_real_print
+check("viewport read failure returns no overlay", failed_viewport == nil, failed_viewport)
+check("viewport read failure is retained for stats",
+  mapper.stats().store_error == "viewport read denied", mapper.stats().store_error)
+check("viewport read failure does not print", #read_output == 1, table.concat(read_output, " | "))
+check("native unload does not claim a save", read_output[1] == "[mapper] Unloaded",
+  read_output[1])
 
 -- find({limit=500}) cannot hydrate every area-less room. Entering one omitted
 -- from the initial working set must recover it by external ID before updating.

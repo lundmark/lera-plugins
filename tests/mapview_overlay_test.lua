@@ -31,7 +31,7 @@ local minimap = {
   room_name = function() return "" end,
 }
 
-local version, query_calls = 1, 0
+local version, query_calls, freshness_calls = 1, 0, 0
 local store_rooms = {
   { id = 11, ext_id = "301", name = "Square", area = "Town",
     x = 0, y = 0, z = 0, flags = 0,
@@ -64,7 +64,7 @@ local memory_rooms = {
 local mapper = {
   current_room = function() return memory_rooms[301] end,
   get_room = function(id) return memory_rooms[id] end,
-  get_freshness = function() return 1 end,
+  get_freshness = function() freshness_calls = freshness_calls + 1; return 1 end,
   list_waypoints = function() return {} end,
   store_available = function() return true end,
   store_version = function() return version end,
@@ -162,9 +162,28 @@ for _, line in ipairs(lines) do
 end
 check("overlay stays inside pane bounds", in_bounds, plain)
 check("one viewport query on first render", query_calls == 1, query_calls)
+check("overlay render colours the grid only once", freshness_calls == 1, freshness_calls)
 
 render()
 check("unchanged render uses overlay cache", query_calls == 1, query_calls)
+
+-- A known room whose target cell already contains an uncorrelated MUD room was
+-- not drawn, so it must not provide an endpoint for a teal corridor either.
+version = version + 1
+grid[1] = "O O  "
+store_rooms[#store_rooms + 1] = { id = 19, ext_id = "309", name = "Occupied north-west",
+  area = "Town", x = -1, y = -1, z = 0, flags = 0,
+  exits = {{ dir = "w", to = 20 }} }
+store_rooms[#store_rooms + 1] = { id = 20, ext_id = "310", name = "Known far north-west",
+  area = "Town", x = -2, y = -1, z = 0, flags = 0,
+  exits = {{ dir = "e", to = 19 }} }
+lines = render()
+raw = joined_raw(lines)
+check("no known corridor ends at a different MUD room",
+  count_fixed(raw, corridor_sgr .. "-") == 1, joined_plain(lines))
+store_rooms[#store_rooms] = nil
+store_rooms[#store_rooms] = nil
+grid[1] = "  O  "
 
 version = version + 1
 store_rooms[#store_rooms + 1] = { id = 18, ext_id = "8", name = "Tied collision",
@@ -179,7 +198,7 @@ version = version + 1
 store_rooms[#store_rooms + 1] = { id = 16, ext_id = "6", name = "West",
   area = "Town", x = -1, y = 0, z = 0, flags = 0, exits = {} }
 render()
-check("mapper write version invalidates overlay cache", query_calls == 3, query_calls)
+check("mapper write version invalidates overlay cache", query_calls == 4, query_calls)
 
 command_spec.handler("known off")
 lines = render()

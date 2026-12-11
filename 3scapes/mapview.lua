@@ -461,9 +461,9 @@ local function build_known_overlay(minimap_lines, player_pos, position_to_room,
     if room then
       local row, col = key:match("^(%d+),(%d+)$")
       row, col = tonumber(row), tonumber(col)
-      selected[room.id] = room
-      positions[room.id] = { row = row, col = col }
       if grid[row][col] == " " then
+        selected[room.id] = room
+        positions[room.id] = { row = row, col = col }
         grid[row][col] = "O"
         overlay_cells[key] = "room"
         overlaid_rooms[room.id] = true
@@ -579,38 +579,17 @@ function M.render(rect, opts)
     end
   end
 
-  -- Build colored output lines
-  local output_lines = {}
+  -- Retain the plain base lines until the overlay decision is known. Colouring
+  -- them now would be wasted whenever the overlay replaces the grid below.
+  local base_lines = {}
   local max_width = 0
 
-  for row_idx, raw_line in ipairs(minimap_lines) do
+  for _, raw_line in ipairs(minimap_lines) do
     local stripped = raw_line:match("^(.-)%s*$") or raw_line
-
     if #stripped > max_width then
       max_width = #stripped
     end
-
-    local colored_line = ""
-    for col_idx = 1, #stripped do
-      local char = stripped:sub(col_idx, col_idx)
-      local actual_col = col_idx
-
-      if char == " " then
-        colored_line = colored_line .. " "
-      else
-        local info = get_position_info(row_idx, actual_col, char, position_to_room,
-                                       mapper, waypoint_rooms, minimap)
-
-        if info.fg or info.bg then
-          -- Use the original char from minimap (preserves mob counts, etc)
-          colored_line = colored_line .. colorize(info.char, info.fg, info.bg)
-        else
-          colored_line = colored_line .. char
-        end
-      end
-    end
-
-    table.insert(output_lines, colored_line)
+    base_lines[#base_lines + 1] = stripped
   end
 
   -- Build info lines first (so we know how much space they need)
@@ -754,7 +733,7 @@ function M.render(rect, opts)
   -- top. Contents get whatever is left after the fixed lines, minus a few rows
   -- kept for the map, and the remainder collapses into a "+N more" marker.
   if #contents > 0 then
-    local reserved = math.min(#output_lines, LINES_RESERVED_FOR_MAP)
+    local reserved = math.min(#base_lines, LINES_RESERVED_FOR_MAP)
     local budget = rh - #info_lines - reserved
     if budget >= 1 then
       local shown = #contents
@@ -781,33 +760,33 @@ function M.render(rect, opts)
 
   local overlay = build_known_overlay(minimap_lines, player_pos, position_to_room,
                                       mapper, current_room_id, rw, map_area_height)
-  if overlay then
-    output_lines = {}
-    max_width = 0
-    for row_idx, line in ipairs(overlay.lines) do
-      if #line > max_width then max_width = #line end
-      local colored_line = ""
-      for col_idx = 1, #line do
-        local char = line:sub(col_idx, col_idx)
-        local kind = overlay.overlay_cells[cell_key(row_idx, col_idx)]
-        if kind == "room" then
-          colored_line = colored_line .. colorize(char, colors.known_fg, nil)
-        elseif kind == "corridor" then
-          colored_line = colored_line .. colorize(char, colors.known_corridor_fg, nil)
-        elseif char == " " then
-          colored_line = colored_line .. " "
+  local grid_lines = overlay and overlay.lines or base_lines
+  local grid_positions = overlay and overlay.position_to_room or position_to_room
+  local output_lines = {}
+  max_width = 0
+  for row_idx, line in ipairs(grid_lines) do
+    if #line > max_width then max_width = #line end
+    local colored_line = ""
+    for col_idx = 1, #line do
+      local char = line:sub(col_idx, col_idx)
+      local kind = overlay and overlay.overlay_cells[cell_key(row_idx, col_idx)] or nil
+      if kind == "room" then
+        colored_line = colored_line .. colorize(char, colors.known_fg, nil)
+      elseif kind == "corridor" then
+        colored_line = colored_line .. colorize(char, colors.known_corridor_fg, nil)
+      elseif char == " " then
+        colored_line = colored_line .. " "
+      else
+        local info = get_position_info(row_idx, col_idx, char,
+          grid_positions, mapper, waypoint_rooms, minimap)
+        if info.fg or info.bg then
+          colored_line = colored_line .. colorize(info.char, info.fg, info.bg)
         else
-          local info = get_position_info(row_idx, col_idx, char,
-            overlay.position_to_room, mapper, waypoint_rooms, minimap)
-          if info.fg or info.bg then
-            colored_line = colored_line .. colorize(info.char, info.fg, info.bg)
-          else
-            colored_line = colored_line .. char
-          end
+          colored_line = colored_line .. char
         end
       end
-      output_lines[#output_lines + 1] = colored_line
     end
+    output_lines[#output_lines + 1] = colored_line
   end
 
   local map_height = #output_lines

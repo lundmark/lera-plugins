@@ -721,11 +721,11 @@ that file, not rooms or edits recorded since migration.
 rooms and connecting exits that are known in the store but absent from the
 MUD's current Room.Map grid. With the store active the expanded grid is centred
 on `@`. It queries only rooms connected to the current room, then filters them
-to the current area, floor and viewport; it never overwrites a MUD-provided
-cell. Use `/mapview known off` to hide the overlay and `/mapview known on` to
-restore it. The setting defaults to on, is saved with the other mapview
-settings, appears in `/mapview status`, and is described in the `/mapview`
-legend.
+to the current area (or no area when both rooms have none), floor and viewport;
+it never overwrites a MUD-provided cell. Use `/mapview known off` to hide the
+overlay and `/mapview known on` to restore it. The setting defaults to on, is
+saved with the other mapview settings, appears in `/mapview status`, and is
+described in the `/mapview` legend.
 
 
 ### Chat sources: MIP and GMCP
