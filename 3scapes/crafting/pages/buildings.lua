@@ -7,7 +7,14 @@ local state = require("state")
 
 local C = pagelib.C
 local M = {}
-local REALMS = { "Chaos", "Fantasy", "Science", "Global" }
+local REALMS = { "Chaos", "Fantasy", "Science", "Global", "Other" }
+local LEGACY_MAX_TIER = 5
+
+local function type_heading(rows, kind, previous)
+  if kind == previous then return end
+  local label = pagelib.building_type_label(kind, true) or "Other"
+  rows[#rows + 1] = { C.yellow .. label .. pagelib.RESET }
+end
 
 local function tier_color(t)
   if t >= 5 then return C.bright_green end
@@ -37,6 +44,39 @@ local function build_menu(name, cost, duration, blocker)
   return { title = name .. " | " .. cost .. " | " .. duration, items = items }
 end
 
+local function duration_text(seconds)
+  local minutes = math.ceil(seconds / 60)
+  if minutes < 60 then return minutes .. "m" end
+  return string.format("%dh %02dm", math.floor(minutes / 60), minutes % 60)
+end
+
+local function upgrade_action(name, building, plans, tiers)
+  if not building.tier or building.tier < 1 or building.build or building.pending then return end
+  local arg = pagelib.command_arg(name)
+  local next_tier = building.tier + 1
+  local quote = tiers[next_tier]
+  if not arg or (not quote and building.tier >= LEGACY_MAX_TIER) then return end
+
+  local plan = plans[name]
+  local title = name .. " | Tier " .. next_tier
+  local menu = { title = title, items = {
+    { label = "View cost and token breakdown", value = "cbuild build " .. arg },
+  } }
+  if quote and plan then
+    local realm = plan.realm == "Global" and "per realm" or "(" .. plan.realm .. ")"
+    local cost = pagelib.fmt_num(quote.cost) .. " T" .. next_tier .. " tokens " .. realm
+    menu.title = title .. " | " .. cost .. " | " .. duration_text(quote.duration)
+    menu.items[#menu.items + 1] = {
+      label = "Queue Tier " .. next_tier .. " upgrade",
+      value = "cbuild upgrade-to " .. next_tier .. " " .. arg .. " confirm",
+    }
+  end
+  return {
+    { label = "Upgrade", menu = menu },
+    primary = { key = name, menu = menu, left_menu = true },
+  }
+end
+
 local function add_unbuilt(lines, actions, width, s, entries)
   local groups = { Chaos = {}, Fantasy = {}, Science = {}, Global = {} }
   for _, plan in ipairs(s.build_plans) do
@@ -46,21 +86,25 @@ local function add_unbuilt(lines, actions, width, s, entries)
   local heading = false
   for _, realm in ipairs(REALMS) do
     local plans = groups[realm]
-    if #plans > 0 then
+    if plans and #plans > 0 then
       if not heading then
         lines[#lines + 1] = ""
         lines[#lines + 1] = pagelib.header(width, "Unbuilt Buildings")
         heading = true
       end
-      table.sort(plans, function(a, b) return a.name < b.name end)
+      table.sort(plans, function(a, b)
+        return pagelib.building_type_less(s.building_types, a.name, b.name)
+      end)
       lines[#lines + 1] = pagelib.header(width, realm, pagelib.REALM_COLOR[realm])
       local rows, buttons = {}, {}
+      local last_type
       for _, plan in ipairs(plans) do
+        local kind = s.building_types[plan.name]
+        type_heading(rows, kind, last_type)
+        last_type = kind
         local blocker = plan_blocker(plan, entries, s.skills)
         local cost = pagelib.fmt_num(plan.cost) .. " " .. plan.token
-        local minutes = math.ceil(plan.duration / 60)
-        local duration = minutes >= 60 and string.format("%dh %02dm", math.floor(minutes / 60), minutes % 60)
-          or (minutes .. "m")
+        local duration = duration_text(plan.duration)
         local menu = build_menu(plan.name, cost, duration, blocker)
         local label = menu and C.bright_cyan .. plan.name .. pagelib.RESET or plan.name
         rows[#rows + 1] = { label, cost, duration, blocker or "Available", "" }
@@ -102,23 +146,40 @@ function M.lines(width)
   for _, b in ipairs(s.buildings) do entry(b.name or "?").tier = b.tier end
   for _, b in ipairs(s.pending_builds) do entry(b.building or "?").pending = b.tier end
   for _, b in ipairs(s.builds) do entry(b.building or "?").build = b end
-  table.sort(names)
+  table.sort(names, function(a, b) return pagelib.building_type_less(s.building_types, a, b) end)
 
-  local rows = {}
+  local plans, groups, buttons, last_types = {}, {}, {}, {}
+  for _, realm in ipairs(REALMS) do groups[realm], buttons[realm] = {}, {} end
+  for _, plan in ipairs(s.build_plans) do plans[plan.name] = plan end
   for _, name in ipairs(names) do
+    local plan = plans[name]
+    local realm = (plan and groups[plan.realm]) and plan.realm or "Other"
+    local rows = groups[realm]
+    local kind = s.building_types[name]
+    type_heading(rows, kind, last_types[realm])
+    last_types[realm] = kind
     local b = entries[name]
     local current = b.tier and (tier_color(b.tier) .. "T" .. b.tier .. pagelib.RESET) or "-"
     local target = b.build and b.build.tier or b.pending
     local status = b.build and "Under construction" or b.pending and "Awaiting funding" or "Built"
     local timer = b.build and pagelib.job_time(b.build.due, b.build.duration, s.jobs_clock) or "-"
-    rows[#rows + 1] = { name, current, target and ("T" .. target) or "-", status, timer }
+    local button = upgrade_action(name, b, plans, s.upgrade_tiers)
+    local label = button and C.bright_cyan .. name .. pagelib.RESET or name
+    rows[#rows + 1] = { label, current, target and ("T" .. target) or "-", status, timer, "" }
+    buttons[realm][#rows] = button
   end
-  if #rows > 0 then
+  if #names > 0 then
     add(pagelib.header(width, "Buildings"))
-    pagelib.add_table(lines, width, {
-      { title = "Building", w = "*" }, { title = "Tier", w = 6 }, { title = "Target", w = 7 },
-      { title = "Status", w = 20 }, { title = "Completion", w = 29 },
-    }, rows)
+    for _, realm in ipairs(REALMS) do
+      local rows = groups[realm]
+      if #rows > 0 then
+        add(pagelib.header(width, realm, pagelib.REALM_COLOR[realm]))
+        pagelib.add_table(lines, width, {
+          { title = "Building", w = "*" }, { title = "Tier", w = 6 }, { title = "Target", w = 7 },
+          { title = "Status", w = 20 }, { title = "Completion", w = 25 }, { title = "Action", w = 11 },
+        }, rows, actions, buttons[realm])
+      end
+    end
   end
   add_unbuilt(lines, actions, width, s, entries)
 
