@@ -146,8 +146,18 @@ function M.new(opts)
     if fields.ext_id and state.by_ext[fields.ext_id] then
       return nil, "duplicate map room external id"
     end
-    local id = state.next_room
-    state.next_room = id + 1
+    local id
+    if opts.reuse_room_ids then
+      -- SQLite INTEGER PRIMARY KEY without AUTOINCREMENT chooses one above the
+      -- current maximum, so deleting the top row makes that ID reusable.
+      id = 1
+      for existing_id in pairs(state.rooms) do
+        if existing_id >= id then id = existing_id + 1 end
+      end
+    else
+      id = state.next_room
+      state.next_room = id + 1
+    end
     local room = { id = id }
     apply_room_fields(room, fields, true)
     state.rooms[id] = room

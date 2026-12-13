@@ -13,11 +13,14 @@ end
 local clock = 5000
 lera = { time = function() return clock end }
 local legacy_store
+local legacy_save_error
 store = {
   load = function() end,
   get = function() return legacy_store end,
   set = function(value) legacy_store = value end,
-  save = function() end,
+  save = function()
+    if legacy_save_error then error(legacy_save_error) end
+  end,
 }
 
 local ri = { id = nil, name = nil, area = nil, exits = {}, destinations = {}, raw = nil }
@@ -38,7 +41,13 @@ local roominfo = {
   on_room_info = function(fn) info_callback = fn; return 2 end,
   off_room_info = function() info_callback = nil; return true end,
 }
-plugin = { get = function(name) return name == "roominfo" and roominfo or nil end }
+local character_name
+local autologin = { username = function() return character_name end }
+plugin = { get = function(name)
+  if name == "roominfo" then return roominfo end
+  if name == "autologin" then return autologin end
+  return nil
+end }
 ui = { box = function() end, rect = function(x, y, w, h)
   return { x = x, y = y, w = w, h = h }
 end, text = function() end }
@@ -143,6 +152,85 @@ after = native.get_room(owned)
 check("live ownership loss makes a cached room foreign", after.name == before.name
   and after.area == before.area and after.exits.n ~= nil and after.exits.s == nil
   and not mapper.is_unmappable({ id = 50, name = "MUD renamed it", exits = {"s"} }))
+check("live ownership loss updates persisted ownership index",
+  not (native.meta_get("plugin.mapper.owned_room_ext_ids") or ""):find("50", 1, true),
+  native.meta_get("plugin.mapper.owned_room_ext_ids"))
+
+-- A cached row ID may be reused after another writer deletes the mapper row.
+-- The live check must validate external identity before ownership or exit diff.
+native = fake_map.new({ reuse_room_ids = true })
+mapper = load_mapper(native)
+enter(489, "Waypoint reuse room", {}, {}, "Reuse")
+local old_489 = assert(native.room_by_ext("489"))
+assert(native.delete_room(old_489))
+local waypoint_foreign = assert(native.add_room({ ext_id = "waypoint-foreign",
+  name = "Waypoint foreign", x = 7, y = 8, z = 0, area = "Foreign",
+  user_data = { owner = "foreign" } }))
+check("waypoint setup reuses the cached row id", waypoint_foreign == old_489)
+check("waypoint write recovers before a Room.Info revisit",
+  mapper.set_waypoint("reuse-guard", 489) == true)
+local waypoint_489 = native.room_by_ext("489")
+check("waypoint never binds to a reused foreign row",
+  waypoint_489 ~= nil and waypoint_489 ~= waypoint_foreign
+  and native.get_waypoint("reuse-guard") == waypoint_489
+  and native.get_room(waypoint_foreign).ext_id == "waypoint-foreign")
+
+native = fake_map.new({ reuse_room_ids = true })
+mapper = load_mapper(native)
+enter(490, "Reused mapper room", {"n"}, {n = 491}, "Reuse")
+local old_490 = assert(native.room_by_ext("490"))
+assert(native.delete_room(old_490))
+local foreign_reuse = assert(native.add_room({ ext_id = "foreign-y", name = "Foreign Y",
+  x = 30, y = 40, z = 0, area = "Foreign",
+  user_data = { owner = "foreign" } }))
+check("fake map reuses freed top row id", foreign_reuse == old_490,
+  tostring(foreign_reuse) .. "/" .. tostring(old_490))
+check("viewport rejects a reused row before a Room.Info revisit",
+  mapper.store_viewport(490, 2, 2) == nil)
+enter(490, "Recreated mapper room", {"e"}, {e = 492}, "Reuse")
+local recreated_490 = native.room_by_ext("490")
+check("revisit recreates mapper room after foreign row reuse",
+  recreated_490 ~= nil and recreated_490 ~= foreign_reuse)
+check("foreign reused row is untouched", native.get_room(foreign_reuse).ext_id == "foreign-y"
+  and native.get_room(foreign_reuse).name == "Foreign Y")
+
+native = fake_map.new({ reuse_room_ids = true })
+mapper = load_mapper(native)
+enter(491, "Original owned", {"n", "e"}, {n = 492, e = 493}, "Reuse")
+local old_491 = assert(native.room_by_ext("491"))
+assert(native.delete_room(old_491))
+local other_owned = assert(native.add_room({ ext_id = "other-owned", name = "Other owned",
+  user_data = { mapper = { layer = "default" } } }))
+assert(native.add_exit(other_owned, "n", { to_ext = "492" }))
+check("fake map reuses row id for different owned room", other_owned == old_491)
+enter(491, "Recreated owned", {"n", "e"}, {n = 492, e = 493}, "Reuse")
+local recreated_owned = assert(native.get_room(assert(native.room_by_ext("491"))))
+check("recreated owned room gets complete exits after row reuse",
+  recreated_owned.exits.n and recreated_owned.exits.n.to_ext_id == "492"
+  and recreated_owned.exits.e and recreated_owned.exits.e.to_ext_id == "493")
+check("different owned reused row is untouched",
+  native.get_room(other_owned).ext_id == "other-owned"
+  and native.get_room(other_owned).exits.n.to_ext_id == "492"
+  and native.get_room(other_owned).exits.e == nil)
+
+-- The cached row can also disappear while the same external ID is recreated at
+-- a different row ID. A nil cached read must re-resolve before any upsert.
+native = fake_map.new({ reuse_room_ids = true })
+mapper = load_mapper(native)
+enter(488, "Original 488", {"n"}, {n = 489}, "Reuse")
+local old_488 = assert(native.room_by_ext("488"))
+assert(native.add_room({ ext_id = "row-id-anchor", name = "Anchor" }))
+assert(native.delete_room(old_488))
+local foreign_488 = assert(native.add_room({ ext_id = "488", name = "Foreign 488",
+  x = 20, y = 21, z = 0, area = "Foreign",
+  user_data = { owner = "foreign" } }))
+check("same external id is recreated at a different row id", foreign_488 ~= old_488)
+enter(488, "Mapper revisit 488", {"e"}, {e = 490}, "Reuse")
+local preserved_488 = native.get_room(foreign_488)
+check("nil cached row re-resolves and preserves same-ext foreign room",
+  preserved_488.name == "Foreign 488" and preserved_488.area == "Foreign"
+  and preserved_488.user_data.owner == "foreign"
+  and preserved_488.exits.n == nil and preserved_488.exits.e == nil)
 
 -- Layer updates replace only mapper's nested data, preserving other owners.
 native = fake_map.new()
@@ -196,8 +284,8 @@ check("room writes never flush", native._calls.flush == 0, native._calls.flush)
 check("async error is polled once per snapshot",
   native._calls.last_error == calls.last_error + 1, native._calls.last_error)
 
--- A changed snapshot on the same ID is learned as shared-ID VR. Cleanup is
--- ownership-safe: owned target and owned inbound edge go, foreign inbound stays.
+-- Two consecutive changed move observations with all listed exits resolving to
+-- self learn a shared-ID VR room. Learning suppresses only: stored data stays.
 native = fake_map.new()
 native.meta_set("plugin.mapper.legacy_imported", "1")
 local shared = assert(native.add_room({ ext_id = "80", name = "VR one", x = 0, y = 0, z = 0,
@@ -211,14 +299,18 @@ native.meta_set("plugin.mapper.owned_room_ext_ids", "80,81")
 mapper = load_mapper(native)
 enter(80, "VR one", {"n"}, {n = 80}, "VR")
 walk(80, "VR two", {"s"}, {s = 80}, "VR")
-check("moving changed self-destination snapshot is learned", mapper.is_unmappable({ id = 80,
+check("one changed self-destination move is not enough to learn",
+  mapper.is_unmappable({ id = 80, name = "anything", exits = {} }) == false)
+walk(80, "VR three", {"e"}, {e = 80}, "VR")
+check("two consecutive changed self-destination moves are learned", mapper.is_unmappable({ id = 80,
   name = "anything", exits = {} }) == true)
-check("learned shared-id owned room is removed", native.room_by_ext("80") == nil)
-check("owned inbound exit to learned id is removed", native.get_room(owned_from).exits.w == nil)
+check("learned shared-id owned room is preserved", native.room_by_ext("80") == shared)
+check("owned inbound exit to learned id is preserved", native.get_room(owned_from).exits.w ~= nil)
 check("foreign inbound exit is untouched", native.get_room(foreign_from).exits.e ~= nil)
 check("learned VR clears positioning anchor", mapper.current_room() == nil)
-check("learned ids persist in map metadata",
-  (native.meta_get("plugin.mapper.shared_id_rooms") or ""):find("80", 1, true) ~= nil)
+check("learned ids persist in character map metadata",
+  (native.meta_get("plugin.mapper.shared_id_rooms.unknown-character") or "")
+    :find("80", 1, true) ~= nil)
 
 mapper.on_unload()
 mapper = load_mapper(native)
@@ -254,11 +346,17 @@ check("same-id added exit is not learned or deleted",
   not mapper.is_unmappable({ id = 501, name = "Vault", exits = {"s", "e"} })
   and native.room_by_ext("500") ~= nil and native.room_by_ext("501") ~= nil)
 
-enter(600, "Lit room", {"n"}, {n = 601}, "Ordinary")
-walk(600, "Darkness", {"n"}, {n = 601}, "Ordinary")
+enter(600, "Lit room", {"n"}, {n = 600}, "Ordinary")
+walk(600, "Darkness", {"n"}, {n = 600}, "Ordinary")
 check("in-place rename is not learned or deleted",
   not mapper.is_unmappable({ id = 600, name = "Darkness", exits = {"n"} })
   and native.room_by_ext("600") ~= nil)
+
+enter(460, "Maze", {"n", "e"}, {n = 460, e = 0}, "Ordinary")
+walk(460, "Dark maze", {"n", "e"}, {n = 460, e = 0}, "Ordinary")
+check("self loop plus unresolved exit and in-place rename never learns",
+  not mapper.is_unmappable({ id = 460, name = "Dark maze", exits = {"n", "e"} })
+  and native.room_by_ext("460") ~= nil)
 
 enter(610, "Mixed first", {"n"}, {n = 610}, "Ordinary")
 walk(610, "Mixed second", {"n", "e"}, {n = 610, e = 611}, "Ordinary")
@@ -286,12 +384,15 @@ local rollback_source = assert(native.add_room({ ext_id = "121", name = "Rollbac
   user_data = { mapper = { layer = "default" } } }))
 assert(native.add_exit(rollback_source, "e", { to = rollback_target }))
 enter(120, "Rollback one", {"n"}, {n = 120}, "VR")
+walk(120, "Rollback two", {"s"}, {s = 120}, "VR")
 local original_meta_set = native.meta_set
 native.meta_set = function(key, value)
-  if key == "plugin.mapper.shared_id_rooms" then return nil, "metadata denied" end
+  if key == "plugin.mapper.shared_id_rooms.unknown-character" then
+    return nil, "metadata denied"
+  end
   return original_meta_set(key, value)
 end
-walk(120, "Rollback two", {"s"}, {s = 120}, "VR")
+walk(120, "Rollback three", {"e"}, {e = 120}, "VR")
 check("failed learning restores the learned set and working room",
   not mapper.is_unmappable({ id = 120, name = "Rollback", exits = {} })
   and mapper.get_room(120) ~= nil)
@@ -312,7 +413,22 @@ check("GMCP no_explorer is unmappable", mapper.get_room(92) == nil
   and native.room_by_ext("92") == nil and native.get_room(flagged_owned) == nil)
 check("GMCP no_explorer is not persisted as learned",
   not mapper.is_unmappable({ id = 92, name = "ordinary later", exits = {} })
-  and not (native.meta_get("plugin.mapper.shared_id_rooms") or ""):find("92", 1, true))
+  and not (native.meta_get("plugin.mapper.shared_id_rooms.unknown-character") or "")
+    :find("92", 1, true))
+
+local version_before_empty_cleanup = mapper.store_version()
+enter(999, "Never stored", {}, {}, "VR", { no_explorer = true })
+check("no_explorer without a cleanup target does not bump store version",
+  mapper.store_version() == version_before_empty_cleanup,
+  mapper.store_version() - version_before_empty_cleanup)
+
+enter(93, "Learned then flagged one", {"n"}, {n = 93}, "VR")
+walk(93, "Learned then flagged two", {"s"}, {s = 93}, "VR")
+walk(93, "Learned then flagged three", {"e"}, {e = 93}, "VR")
+local learned_then_flagged = assert(native.room_by_ext("93"))
+enter(93, "Authoritative now", {}, {}, "VR", { no_explorer = true })
+check("no_explorer cleans an already learned owned id",
+  native.room_by_ext("93") == nil and native.get_room(learned_then_flagged) == nil)
 
 -- Commands expose and forget learned IDs.
 local output, real_print = {}, print
@@ -329,7 +445,9 @@ check("map vr omits authoritative no_explorer id",
 
 original_meta_set = native.meta_set
 native.meta_set = function(key, value)
-  if key == "plugin.mapper.shared_id_rooms" then return nil, "forget denied" end
+  if key == "plugin.mapper.shared_id_rooms.unknown-character" then
+    return nil, "forget denied"
+  end
   return original_meta_set(key, value)
 end
 check("failed forget restores the learned set", mapper.forget_shared_id(80) == false
@@ -338,19 +456,138 @@ native.meta_set = original_meta_set
 command_spec.handler("vr forget 80")
 check("map vr forget unlearns id", mapper.is_unmappable({ id = 80,
   name = "VR again", exits = {} }) == false)
+check("map vr forget restores preserved room to working set", mapper.get_room(80) ~= nil)
+
+-- Explicit purge is destructive only with the confirmation token, and does
+-- not unlearn the ID.
+enter(80, "VR one", {"n"}, {n = 80}, "VR")
+walk(80, "VR two", {"s"}, {s = 80}, "VR")
+walk(80, "VR three", {"e"}, {e = 80}, "VR")
+assert(native.add_exit(owned_from, "w", { to_ext = "80" }))
+command_spec.handler("vr purge 80")
+check("map vr purge requires confirmation", native.room_by_ext("80") == shared)
+command_spec.handler("vr purge 80 confirm")
+check("confirmed purge deletes owned learned row", native.room_by_ext("80") == nil)
+check("confirmed purge removes owned inbound exit", native.get_room(owned_from).exits.w == nil)
+check("confirmed purge leaves foreign inbound exit record",
+  native.get_room(foreign_from).exits.e ~= nil)
+check("purge keeps id learned", mapper.is_unmappable({ id = 80, name = "VR", exits = {} }))
 
 -- Legacy mode persists the learned set in mapper.json and restores it.
 legacy_store = nil
 mapper = load_mapper(nil)
+enter(94, "Legacy source", {"e"}, {e = 95}, "VR")
 enter(95, "Legacy generated one", {"n"}, {n = 95}, "VR")
 walk(95, "Legacy generated two", {"s"}, {s = 95}, "VR")
-check("legacy shared id is saved", legacy_store
-  and (legacy_store.shared_id_rooms or ""):find("95", 1, true) ~= nil)
+walk(95, "Legacy generated three", {"e"}, {e = 95}, "VR")
+check("legacy shared id is saved per character", legacy_store
+  and legacy_store.shared_id_rooms_by_character
+  and (legacy_store.shared_id_rooms_by_character["unknown-character"] or "")
+    :find("95", 1, true) ~= nil)
+check("legacy suppression preserves serialized target and inbound edge",
+  legacy_store.rooms and legacy_store.rooms["95"]
+  and legacy_store.rooms["94"] and legacy_store.rooms["94"].connections.e == 95)
+check("legacy learned room is suppressed from working set", mapper.get_room(95) == nil)
+check("legacy forget restores intact target and inbound edge", mapper.forget_shared_id(95)
+  and mapper.get_room(95) ~= nil and mapper.get_room(94).connections.e == 95)
 mapper.on_unload()
 mapper = load_mapper(nil)
-check("legacy shared id survives reload", mapper.is_unmappable({ id = 95,
-  name = "Legacy generated", exits = {} }) == true)
+check("legacy forgotten id stays unlearned after reload", mapper.is_unmappable({ id = 95,
+  name = "Legacy generated", exits = {} }) == false)
 legacy_store = nil
+
+-- Failed legacy persistence restores the filtered working state.
+mapper = load_mapper(nil)
+enter(96, "Legacy rollback one", {"n"}, {n = 96}, "VR")
+walk(96, "Legacy rollback two", {"s"}, {s = 96}, "VR")
+legacy_save_error = "legacy save denied"
+walk(96, "Legacy rollback three", {"e"}, {e = 96}, "VR")
+legacy_save_error = nil
+check("legacy save failure restores learned set and working room",
+  not mapper.is_unmappable({ id = 96, name = "Legacy rollback", exits = {} })
+  and mapper.get_room(96) ~= nil)
+legacy_store = nil
+
+-- Existing flags above bit 31 survive virtual-bit changes.
+native = fake_map.new()
+native.meta_set("plugin.mapper.legacy_imported", "1")
+local high_flags_room = assert(native.add_room({ ext_id = "130", name = "High flags",
+  flags = 2147483649, user_data = { mapper = { layer = "default" } } }))
+mapper = load_mapper(native)
+check("clearing virtual preserves bit 31", mapper.unmark_virtual(130)
+  and native.get_room(high_flags_room).flags == 2147483648,
+  native.get_room(high_flags_room).flags)
+check("setting virtual preserves bit 31", mapper.mark_virtual(130)
+  and native.get_room(high_flags_room).flags == 2147483649,
+  native.get_room(high_flags_room).flags)
+
+-- Character-scoped metadata migrates once and switches without contamination.
+native = fake_map.new()
+native.meta_set("plugin.mapper.legacy_imported", "1")
+native.meta_set("plugin.mapper.shared_id_rooms", "810")
+assert(native.add_room({ ext_id = "810", name = "Alice hidden",
+  user_data = { mapper = { layer = "default" } } }))
+character_name = "Alice"
+mapper = load_mapper(native)
+check("old native learned key migrates to first character",
+  native.meta_get("plugin.mapper.shared_id_rooms") == nil
+  and native.meta_get("plugin.mapper.shared_id_rooms.alice") == "810")
+check("migrated Alice id is suppressed", mapper.get_room(810) == nil)
+character_name = "Bob"
+check("switching character swaps learned set", #mapper.shared_id_rooms() == 0
+  and mapper.get_room(810) ~= nil)
+enter(820, "Bob VR one", {"n"}, {n = 820}, "VR")
+walk(820, "Bob VR two", {"s"}, {s = 820}, "VR")
+walk(820, "Bob VR three", {"e"}, {e = 820}, "VR")
+check("Bob learns independently", mapper.is_unmappable({ id = 820, name = "Bob", exits = {} })
+  and native.meta_get("plugin.mapper.shared_id_rooms.bob") == "820")
+character_name = "A B/%"
+check("special character name starts with an independent set",
+  #mapper.shared_id_rooms() == 0)
+enter(825, "Encoded VR one", {"n"}, {n = 825}, "VR")
+walk(825, "Encoded VR two", {"s"}, {s = 825}, "VR")
+walk(825, "Encoded VR three", {"e"}, {e = 825}, "VR")
+check("character metadata suffix is safely encoded",
+  native.meta_get("plugin.mapper.shared_id_rooms.a%20b%2F%25") == "825")
+character_name = "Alice"
+local alice_ids = mapper.shared_id_rooms()
+check("switching back restores Alice suppression only", #alice_ids == 1
+  and alice_ids[1] == 810 and mapper.get_room(810) == nil and mapper.get_room(820) ~= nil)
+
+legacy_store = {
+  rooms = { ["830"] = { id = 830, name = "Legacy migrated", exits = {},
+    connections = {}, layer = "default" } },
+  shared_id_rooms = "830",
+}
+character_name = nil
+mapper = load_mapper(nil)
+check("old legacy learned key migrates to unknown character",
+  legacy_store.shared_id_rooms == nil and legacy_store.shared_id_rooms_by_character
+  and legacy_store.shared_id_rooms_by_character["unknown-character"] == "830")
+check("legacy migration suppresses migrated id", mapper.get_room(830) == nil)
+
+local hint_output, hint_real_print = {}, print
+print = function(...)
+  local parts = {}
+  for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+  hint_output[#hint_output + 1] = table.concat(parts, " ")
+end
+command_spec.handler("vr")
+command_spec.handler("vr")
+command_spec.handler("vr help")
+print = hint_real_print
+local hints = 0
+for _, line in ipairs(hint_output) do
+  if line:find("unknown-character", 1, true) then hints = hints + 1 end
+end
+check("map vr prints unknown-character hint once", hints == 1, hints)
+local help_text = table.concat(hint_output, "\n")
+check("map vr help explains fallback and authoritative field",
+  help_text:find("best-effort", 1, true)
+  and help_text:find("no_explorer", 1, true)
+  and help_text:find("suppressed without deleting", 1, true), help_text)
+legacy_store = nil
+character_name = nil
 
 -- Error streaks are independent per write path; async writer errors have their
 -- own retained slot and only a changed error is printed again.

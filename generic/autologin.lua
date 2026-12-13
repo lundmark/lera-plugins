@@ -130,6 +130,13 @@ function M.has_credentials()
   return username ~= nil and password ~= nil
 end
 
+-- Read-only identity for plugins that need character-scoped state. The server
+-- does not publish a character-name GMCP package, so configured login is the
+-- only stable character identity available to the plugin stack.
+function M.username()
+  return username
+end
+
 function M.on_login(func)
   on_login_hook = func
 end
