@@ -595,6 +595,112 @@ check("legacy forgotten id stays unlearned after reload", mapper.is_unmappable({
   name = "Legacy generated", exits = {} }) == false)
 legacy_store = nil
 
+-- Once a server supplies no_explorer, that field alone decides the frame.
+-- An explicit zero corrects a stale client-side learn and restores preserved
+-- graph data before the same frame is mapped normally.
+native = fake_map.new()
+native.meta_set("plugin.mapper.legacy_imported", "1")
+local zero_unlearn_target = assert(native.add_room({ ext_id = "140",
+  name = "Learned before server upgrade", x = 0, y = 0, z = 0,
+  user_data = { mapper = { layer = "default" } } }))
+local zero_unlearn_source = assert(native.add_room({ ext_id = "141",
+  name = "Upgrade neighbour", x = 1, y = 0, z = 0,
+  user_data = { mapper = { layer = "default" } } }))
+assert(native.add_exit(zero_unlearn_source, "w", { to = zero_unlearn_target }))
+native.meta_set("plugin.mapper.owned_room_ext_ids", "140,141")
+mapper = load_mapper(native)
+enter(141, "Upgrade neighbour", {"w"}, {w = 140}, "VR")
+enter(140, "Old server one", {"n"}, {n = 140}, "VR")
+walk(140, "Old server two", {"s"}, {s = 140}, "VR")
+walk(140, "Old server three", {"e"}, {e = 140}, "VR")
+check("native setup learns id while field is missing",
+  mapper.is_unmappable({ id = 140, raw = {} }))
+enter(140, "Upgraded ordinary room", {"e"}, {e = 141}, "VR",
+  { no_explorer = 0 })
+local zero_unlearn_ids = mapper.shared_id_rooms()
+local zero_unlearn_output, zero_unlearn_print = {}, print
+print = function(...)
+  local parts = {}
+  for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+  zero_unlearn_output[#zero_unlearn_output + 1] = table.concat(parts, " ")
+end
+command_spec.handler("vr")
+print = zero_unlearn_print
+check("native explicit zero maps and unlearns on the same frame",
+  mapper.get_room(140) ~= nil and mapper.current_room()
+    and mapper.current_room().id == 140 and #zero_unlearn_ids == 0
+    and not table.concat(zero_unlearn_output, "\n"):find("140", 1, true))
+check("native explicit zero restores suppressed neighbour edge",
+  mapper.get_room(141) and mapper.get_room(141).connections.w == 140)
+
+legacy_store = nil
+mapper = load_mapper(nil)
+enter(151, "Legacy upgrade neighbour", {"w"}, {w = 150}, "VR")
+enter(150, "Legacy old server one", {"n"}, {n = 150}, "VR")
+walk(150, "Legacy old server two", {"s"}, {s = 150}, "VR")
+walk(150, "Legacy old server three", {"e"}, {e = 150}, "VR")
+check("legacy setup learns id while field is missing",
+  mapper.is_unmappable({ id = 150, raw = {} }))
+enter(150, "Legacy upgraded ordinary room", {"e"}, {e = 151}, "VR",
+  { no_explorer = false })
+check("legacy explicit false maps and unlearns on the same frame",
+  mapper.get_room(150) ~= nil and mapper.current_room()
+    and mapper.current_room().id == 150 and #mapper.shared_id_rooms() == 0)
+check("legacy explicit false restores suppressed neighbour edge",
+  mapper.get_room(151) and mapper.get_room(151).connections.w == 150)
+legacy_store = nil
+
+-- Authoritative deletion must not leave the target in working suppression
+-- metadata, because unrelated writes serialize that metadata back to native.
+native = fake_map.new()
+native.meta_set("plugin.mapper.legacy_imported", "1")
+local deleted_target = assert(native.add_room({ ext_id = "160",
+  name = "Authoritatively deleted", x = 0, y = 0, z = 0,
+  user_data = { mapper = { layer = "default" } } }))
+local deleted_neighbour = assert(native.add_room({ ext_id = "161",
+  name = "Deletion neighbour", x = 1, y = 0, z = 0,
+  user_data = { mapper = { layer = "default" } } }))
+assert(native.add_exit(deleted_neighbour, "e", { to = deleted_target }))
+native.meta_set("plugin.mapper.owned_room_ext_ids", "160,161")
+mapper = load_mapper(native)
+enter(161, "Deletion neighbour", {"e"}, {e = 160}, "VR")
+enter(160, "Authoritatively deleted", {}, {}, "VR", { no_explorer = 1 })
+check("authoritative cleanup removes resolved owned inbound exit",
+  native.room_by_ext("160") == nil
+    and native.get_room(deleted_neighbour).exits.e == nil)
+assert(native.delete_room(deleted_neighbour))
+mapper.set_waypoint("after-authoritative-cleanup", 161)
+deleted_neighbour = assert(native.room_by_ext("161"))
+local after_waypoint_exit = native.get_room(deleted_neighbour).exits.e
+check("waypoint write cannot restore authoritatively deleted destination",
+  not after_waypoint_exit or (after_waypoint_exit.to == nil
+    and after_waypoint_exit.to_ext_id ~= "160"))
+native.remove_exit(deleted_neighbour, "e")
+mapper.mark_virtual(161)
+local after_virtual_exit = native.get_room(deleted_neighbour).exits.e
+check("virtual mark cannot restore authoritatively deleted destination",
+  not after_virtual_exit or (after_virtual_exit.to == nil
+    and after_virtual_exit.to_ext_id ~= "160"))
+
+-- incoming() cannot report an unresolved external destination. Cleanup still
+-- has to remove such edges from mapper-owned rooms using the hydrated cache.
+native = fake_map.new()
+native.meta_set("plugin.mapper.legacy_imported", "1")
+local unresolved_source = assert(native.add_room({ ext_id = "170",
+  name = "Unresolved source", x = 0, y = 0, z = 0,
+  user_data = { mapper = { layer = "default" } } }))
+assert(native.add_exit(unresolved_source, "portal", { to_ext = "171" }))
+native.meta_set("plugin.mapper.owned_room_ext_ids", "170")
+mapper = load_mapper(native)
+local unresolved_before = native.get_room(unresolved_source).exits.portal
+check("unresolved cleanup setup has only to_ext_id",
+  unresolved_before and unresolved_before.to == nil
+    and unresolved_before.to_ext_id == "171")
+enter(171, "Authoritative unresolved target", {}, {}, "VR",
+  { no_explorer = 1 })
+check("authoritative cleanup removes cached unresolved owned exit",
+  native.get_room(unresolved_source).exits.portal == nil)
+
 -- Failed legacy persistence restores the filtered working state.
 mapper = load_mapper(nil)
 enter(96, "Legacy rollback one", {"n"}, {n = 96}, "VR")
@@ -723,7 +829,9 @@ check("map vr help explains fallback and authoritative field",
   and help_text:find("no_explorer", 1, true)
   and help_text:find("integer 0/1", 1, true)
   and help_text:find("missing", 1, true)
-  and help_text:find("suppressed without deleting", 1, true), help_text)
+  and help_text:find("suppressed without deleting", 1, true)
+  and help_text:find("revisiting", 1, true)
+  and help_text:find("re%-add"), help_text)
 legacy_store = nil
 character_name = nil
 

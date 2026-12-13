@@ -1076,6 +1076,9 @@ function M.is_unmappable(snapshot)
     ensure_character_context()
   end
   if type(snapshot) ~= "table" then return false end
+  if type(snapshot.raw) == "table" and snapshot.raw.no_explorer ~= nil then
+    return by_gmcp_flag(snapshot)
+  end
   for _, check in ipairs(unmappable_checks) do
     if check(snapshot) then return true end
   end
@@ -1094,12 +1097,18 @@ end
 
 local function remove_working_room(room_id)
   map.rooms[room_id] = nil
+  local suppress = shared_id_rooms[tostring(room_id)] == true
   for _, room in pairs(map.rooms) do
     room.suppressed_connections = room.suppressed_connections or {}
     for dir, destination in pairs(room.connections or {}) do
       if destination == room_id then
-        room.suppressed_connections[dir] = destination
+        if suppress then room.suppressed_connections[dir] = destination end
         room.connections[dir] = nil
+      end
+    end
+    if not suppress then
+      for dir, destination in pairs(room.suppressed_connections) do
+        if destination == room_id then room.suppressed_connections[dir] = nil end
       end
     end
   end
@@ -1176,6 +1185,17 @@ local function cleanup_owned_room(cleanup_ext, forget_learned)
   end
 
   local ok, result, batch_err = pcall(native_map.batch, function()
+    local removed_edges = {}
+    local function record_removed(source_ext, source_id, dir)
+      local key = tostring(source_id) .. "\0" .. tostring(dir)
+      if removed_edges[key] then return end
+      store_must(native_map.remove_exit(source_id, dir))
+      removed_edges[key] = true
+      cleanup.removed_sources[#cleanup.removed_sources + 1] = {
+        ext_id = source_ext, dir = dir,
+      }
+    end
+
     local target_id, lookup_err
     target_id, lookup_err = native_map.room_by_ext(cleanup_ext)
     if not target_id and lookup_err then error(lookup_err, 0) end
@@ -1187,10 +1207,7 @@ local function cleanup_owned_room(cleanup_ext, forget_learned)
         local source, source_err = native_map.get_room(edge.from)
         if not source and source_err then error(source_err, 0) end
         if source and store_room_owned(source) then
-          store_must(native_map.remove_exit(edge.from, edge.dir))
-          cleanup.removed_sources[#cleanup.removed_sources + 1] = {
-            ext_id = source.ext_id, dir = edge.dir,
-          }
+          record_removed(source.ext_id, edge.from, edge.dir)
         end
       end
       local target, target_err = native_map.get_room(target_id)
@@ -1198,6 +1215,37 @@ local function cleanup_owned_room(cleanup_ext, forget_learned)
       if target and store_room_owned(target) then
         cleanup.target_owned = true
         store_must(native_map.delete_room(target_id))
+      end
+    end
+    -- incoming() only sees exits resolved to a row. Hydration already caches
+    -- every mapper-owned room, so use those cached exit sets to find unresolved
+    -- to_ext_id edges without scanning the shared store. Re-read only candidate
+    -- sources to validate ownership, row identity and the live destination.
+    for source_ext in pairs(owned_store_exts) do
+      local cached = stored_room_by_ext[source_ext]
+      local candidate_dirs = {}
+      for dir, exit in pairs(cached and cached.exits or {}) do
+        if exit.to_ext_id == cleanup_ext then
+          candidate_dirs[#candidate_dirs + 1] = dir
+        end
+      end
+      if #candidate_dirs > 0 then
+        local source_id = store_id_by_ext[source_ext]
+        local source, source_err
+        if source_id then source, source_err = native_map.get_room(source_id) end
+        if source == nil and source_err ~= nil then error(source_err, 0) end
+        if source and source.ext_id == source_ext and store_room_owned(source) then
+          for _, dir in ipairs(candidate_dirs) do
+            local live_exit = source.exits and source.exits[dir]
+            local live_ext = live_exit and live_exit.to_ext_id
+            if not live_ext and live_exit and live_exit.to then
+              live_ext = store_ext_by_id[live_exit.to]
+            end
+            if live_ext == cleanup_ext then
+              record_removed(source_ext, source_id, dir)
+            end
+          end
+        end
       end
     end
     if cleanup.target_owned then
@@ -1220,7 +1268,9 @@ local function cleanup_owned_room(cleanup_ext, forget_learned)
     local cached = removed.ext_id and stored_room_by_ext[removed.ext_id]
     if cached and cached.exits then cached.exits[removed.dir] = nil end
   end
-  if cleanup.target_id or was_learned then advance_store_version() end
+  if cleanup.target_id or was_learned or #cleanup.removed_sources > 0 then
+    advance_store_version()
+  end
   store_write_result("virtual_mark", true)
   return true, cleanup
 end
@@ -1325,6 +1375,13 @@ local function process_room(rid, name, exits, destinations, area, raw)
   local fallback_allowed = type(raw) ~= "table" or raw.no_explorer == nil
   local shared_id_evidence = fallback_allowed
     and shared_id_destination_evidence(rid, exits, destinations)
+
+  -- Once the server supplies no_explorer it supersedes an old client-side
+  -- learn. Restore preserved graph data before mapping this same non-VR frame.
+  if not fallback_allowed and not by_gmcp_flag(snapshot)
+      and shared_id_rooms[tostring(rid)] then
+    if not M.forget_shared_id(rid) then return end
+  end
 
   if M.is_unmappable(snapshot) then
     shared_id_candidate_id, shared_id_candidate_frames = nil, 0
@@ -1602,6 +1659,9 @@ local function handle_map_command(args)
         .. "Authoritative frames are never added to the learned set.")
       print("[mapper] Learned IDs are suppressed without deleting data; use forget "
         .. "to restore or purge <id> confirm to delete mapper-owned data.")
+      print("[mapper] Purge removes the owned row and inbound exits now, but revisiting "
+        .. "a neighbour can re-add its MUD-reported exit to that ID. Leave the ID "
+        .. "learned/suppressed if it must stay out of the working graph.")
     elseif args[2] == "forget" then
       local id = args[3]
       if not id then

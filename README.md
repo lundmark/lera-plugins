@@ -741,6 +741,10 @@ defensively); `0`, `false`, `nil`, strings, and other values do not flag the
 room. Dark, blind, and fallback frames with `num = 0` and `no_explorer = 0` are
 therefore not VR evidence. A missing field identifies an old server, so
 client-side shared-ID detection remains as a deliberately best-effort fallback.
+A present non-VR value is authoritative over a stale client learn: mapper
+unlearns the ID, restores its preserved room and neighbour connections, and
+maps that same frame normally. A missing field continues to use the learned set
+and old-server fallback.
 A Room.Info name or ID change is observed as a move; mapper requires two
 consecutive changed move observations for the same ID, and every listed exit on
 both frames must resolve to that ID (no zero or different destination). An
@@ -765,8 +769,12 @@ data. Destructive cleanup requires `/map vr purge <id> confirm`, which removes
 only mapper-owned data, or `Room.Info.no_explorer == 1` (with boolean `true`
 accepted defensively). The authoritative field deletes owned target/inbound
 data when present and is never persisted into the learned set or shown by
-`/map vr`. Foreign rows and exits remain untouched. The case-insensitive Chaos
-Sea name ignore remains a separate rule. Use `/map vr help` for the concise
+`/map vr`. Purge removes the owned row and its owned inbound exits immediately,
+but it is not a permanent ban: revisiting a neighbour can re-add an exit to the
+purged external ID because that is what the MUD reports. Leave the ID in its
+learned `/map vr` suppression state if it must remain excluded from the working
+graph. Foreign rows and exits remain untouched. The case-insensitive Chaos Sea
+name ignore remains a separate rule. Use `/map vr help` for the concise
 in-client summary.
 
 `mapview` uses a muted teal room glyph and a dimmer teal corridor glyph for
