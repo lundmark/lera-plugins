@@ -701,12 +701,25 @@ reload the affected plugins in an already-running session.
 
 ### Native mapper store and known-room overlay
 
-With a Lera build that includes the native `map` module
-([lundmark/lera#140](https://github.com/lundmark/lera/pull/140)), `mapper` writes
-each GMCP Room.Info update immediately to the profile map database. GMCP room
-numbers are stored as string external IDs, so room and exit data survives a
-plugin reload without waiting for unload. Waypoints, virtual-room flags and
+With a Lera build that includes the merged native `map` module and async writer
+([lundmark/lera#140](https://github.com/lundmark/lera/pull/140),
+[lundmark/lera#141](https://github.com/lundmark/lera/pull/141)), `mapper` batches
+owned GMCP Room.Info changes into the ordered writer queue. A successful call
+means accepted, not yet durable; mapper polls `map.last_error()` once per room
+snapshot and never blocks a room handler with `map.flush()`. Clean Lera session
+shutdown drains accepted writes. GMCP room numbers are string external IDs, so
+rooms and exits survive plugin reloads. Waypoints, virtual-room flags and
 `/map clear confirm` use the same store.
+
+Mapper owns only rooms it created or imported. For those rooms the MUD exit set
+is authoritative, including removal of any stored exit the current snapshot no
+longer lists. Shared-store rooms without mapper/legacy ownership metadata are
+read into the working view when enumerable, but mapper never changes their
+fields, timestamps, positions, or exits. Native writes are diffed against the
+cached room/exit state, grouped with `map.batch()`, and skipped when nothing
+changed. Area rooms come from `areas()/area_rooms()`; every mapper-owned
+area-less room is recovered exhaustively through the persisted external-ID
+ownership index because `map.find()` has no cursor and caps results at 500.
 
 On the first load, the plugin asks the native module to import the old
 `mapper.json`/mapper plugin store. The import is idempotent, its completion is
@@ -716,6 +729,17 @@ behavior; `/map stats` and `/mapview debug` report that fallback explicitly.
 Once the native store is active, `mapper.json` is no longer updated. Downgrading
 to a build without the module therefore exposes only the older data left in
 that file, not rooms or edits recorded since migration.
+
+Generated virtual-room areas normally map like any other area when Room.Info
+provides a unique ID. If a move produces a different name or exit set under the
+same ID (or a changed snapshot would place that ID at a different grid cell),
+mapper learns that ID as shared and stops mapping it. The learned set is stored
+in `plugin.mapper.shared_id_rooms` metadata (or `mapper.json` in legacy mode),
+and mapper removes only its owned record plus inbound exits from other owned
+rooms. Foreign records and exits remain untouched. A future truthy
+`Room.Info.no_explorer` flag uses the same predicate immediately. The existing
+case-insensitive Chaos Sea name ignore remains a separate rule. `/map vr` lists
+learned IDs; `/map vr forget <id>` removes one from the learned set.
 
 `mapview` uses a muted teal room glyph and a dimmer teal corridor glyph for
 rooms and connecting exits that are known in the store but absent from the

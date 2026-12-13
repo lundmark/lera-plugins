@@ -1,6 +1,9 @@
 -- Store-backed known-room overlay tests for mapview.
 package.path = "3scapes/?.lua;generic/?.lua;" .. package.path
 
+-- Exercise the exported flag rather than relying on its current numeric value.
+map = { FLAG_VIRTUAL = 4 }
+
 local failures = 0
 local function check(name, ok, detail)
   if ok then print("CASE " .. name .. ": PASS") else
@@ -53,7 +56,7 @@ local store_rooms = {
     x = 100, y = 100, z = 0, flags = 0, exits = {} },
   -- Virtual rooms are retained in the store but never belong in the overlay.
   { id = 16, ext_id = "306", name = "Virtual west", area = "Town",
-    x = -1, y = 0, z = 0, flags = 1, exits = {} },
+    x = -1, y = 0, z = 0, flags = map.FLAG_VIRTUAL, exits = {} },
 }
 
 local memory_rooms = {

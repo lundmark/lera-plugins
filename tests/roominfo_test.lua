@@ -72,12 +72,15 @@ deliver("Room.Info", {
   name = "A dusty crossroads",
   area = "Midgaard",
   exits = { north = 4232, south = 4230, ["northeast"] = 0 },
+  no_explorer = true,
 })
 
 check("room name set", ri.room() == "A dusty crossroads", ri.room())
 check("room id set", ri.room_id() == 4231, ri.room_id())
 check("area set", ri.area() == "Midgaard", ri.area())
 check("is_synced true after Room.Info", ri.is_synced() == true)
+check("raw Room.Info fields are exposed to consumers",
+  ri.info().raw and ri.info().raw.no_explorer == true)
 
 -- Kills: exits emitted in pairs() order, which is undefined in LuaJIT and makes
 -- both the rendered exit list and every downstream test non-deterministic.

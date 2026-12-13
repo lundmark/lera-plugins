@@ -35,8 +35,14 @@ function M.new(opts)
   local api = {
     FLAG_VIRTUAL = 1,
     NULL = {},
-    _calls = { import_legacy = 0, rooms_in_box = 0, neighbourhood = 0 },
+    _calls = {
+      import_legacy = 0, rooms_in_box = 0, neighbourhood = 0,
+      upsert_room = 0, update_room = 0, set_position = 0,
+      exits = 0, add_exit = 0, remove_exit = 0, delete_room = 0,
+      batch = 0, flush = 0, last_error = 0,
+    },
   }
+  local writer_error = opts.last_error
   local state = {
     next_room = 1,
     next_exit = 1,
@@ -151,6 +157,7 @@ function M.new(opts)
   end
 
   function api.upsert_room(fields)
+    api._calls.upsert_room = api._calls.upsert_room + 1
     assert(type(fields) == "table" and type(fields.ext_id) == "string",
       "map.upsert_room requires ext_id")
     assert(type(fields.name) == "string", "map.upsert_room requires name")
@@ -164,6 +171,7 @@ function M.new(opts)
   end
 
   function api.update_room(id, fields)
+    api._calls.update_room = api._calls.update_room + 1
     local room = state.rooms[id]
     if not room then return nil, "unknown map room" end
     local old_ext = room.ext_id
@@ -184,6 +192,7 @@ function M.new(opts)
   end
 
   function api.delete_room(id)
+    api._calls.delete_room = api._calls.delete_room + 1
     local room = state.rooms[id]
     if not room then return nil, "unknown map room" end
     if room.ext_id then state.by_ext[room.ext_id] = nil end
@@ -201,6 +210,7 @@ function M.new(opts)
   end
 
   function api.set_position(id, x, y, z)
+    api._calls.set_position = api._calls.set_position + 1
     local room = state.rooms[id]
     if not room then return nil, "unknown map room" end
     room.x, room.y, room.z = x, y, z
@@ -215,6 +225,7 @@ function M.new(opts)
   end
 
   function api.add_exit(from_id, dir, fields)
+    api._calls.add_exit = api._calls.add_exit + 1
     local room = state.rooms[from_id]
     if not room then return nil, "unknown map room" end
     fields = fields or {}
@@ -244,6 +255,7 @@ function M.new(opts)
   end
 
   function api.remove_exit(from_id, dir)
+    api._calls.remove_exit = api._calls.remove_exit + 1
     if not state.rooms[from_id] then return nil, "unknown map room" end
     local removed = state.exits[from_id][dir] ~= nil
     state.exits[from_id][dir] = nil
@@ -251,6 +263,7 @@ function M.new(opts)
   end
 
   function api.exits(id)
+    api._calls.exits = api._calls.exits + 1
     if not state.rooms[id] then return nil, "unknown map room" end
     local out = {}
     for _, dir in ipairs(sorted_keys(state.exits[id])) do
@@ -404,6 +417,7 @@ function M.new(opts)
   function api.meta_set(key, value) state.meta[key] = value; return true end
 
   function api.batch(fn)
+    api._calls.batch = api._calls.batch + 1
     local before = copy(state)
     local result = { pcall(fn) }
     if not result[1] then
@@ -411,6 +425,23 @@ function M.new(opts)
       error(result[2], 0)
     end
     return unpack(result, 2)
+  end
+
+  -- Native mutations succeed once accepted into the ordered writer queue.
+  -- Durability failures surface later through last_error()/flush().
+  function api.last_error()
+    api._calls.last_error = api._calls.last_error + 1
+    return writer_error
+  end
+
+  function api.flush()
+    api._calls.flush = api._calls.flush + 1
+    if writer_error then return nil, writer_error end
+    return true
+  end
+
+  function api._set_last_error(value)
+    writer_error = value
   end
 
   local function legacy_layers(data)

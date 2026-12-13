@@ -11,6 +11,8 @@ M.name = "mapview"
 M.version = "1.0"
 M.priority = 70  -- Run after mapper (60), minimap (15), roominfo (10)
 
+local bit = require("bit")
+
 --------------------------------------------------------------------------------
 -- State
 --------------------------------------------------------------------------------
@@ -350,8 +352,13 @@ local function numeric_ext_id(ext_id)
 end
 
 local function has_virtual_flag(flags)
-  -- map.FLAG_VIRTUAL is part of the pinned Map API and has value 1.
-  return math.floor(tonumber(flags) or 0) % 2 == 1
+  local native = type(rawget(_G, "map")) == "table" and rawget(_G, "map") or nil
+  if not native then
+    local ok, mod = pcall(require, "map")
+    if ok and type(mod) == "table" then native = mod end
+  end
+  local flag = native and native.FLAG_VIRTUAL or 1
+  return bit.band(tonumber(flags) or 0, flag) ~= 0
 end
 
 -- Pads the MUD grid around @ to the available pane, then overlays native-store
@@ -483,8 +490,8 @@ local function build_known_overlay(minimap_lines, player_pos, position_to_room,
           and target.row == source.row + offset[1]
           and target.col == source.col + offset[2]
           and (overlaid_rooms[id] or overlaid_rooms[exit.to]) then
-        local row = source.row + offset[1] / 2
-        local col = source.col + offset[2] / 2
+        local row = source.row + math.floor(offset[1] / 2)
+        local col = source.col + math.floor(offset[2] / 2)
         if grid[row][col] == " " then
           grid[row][col] = corridor_glyphs[exit.dir]
           overlay_cells[cell_key(row, col)] = "corridor"
