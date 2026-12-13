@@ -28,6 +28,8 @@ local settings = {
 
 local command_id = nil
 local overlay_cache = { key = nil, value = nil }
+local native_map_resolution_attempted = false
+local cached_virtual_flag = nil
 local MAP_STORE_UNAVAILABLE = "map store unavailable (needs a Lera build with "
   .. "the native map module); using legacy mapper.json"
 
@@ -351,13 +353,18 @@ local function numeric_ext_id(ext_id)
   return id
 end
 
-local function has_virtual_flag(flags)
+local function resolve_virtual_flag()
   local native = type(rawget(_G, "map")) == "table" and rawget(_G, "map") or nil
-  if not native then
+  if not native and not native_map_resolution_attempted then
+    native_map_resolution_attempted = true
     local ok, mod = pcall(require, "map")
     if ok and type(mod) == "table" then native = mod end
   end
-  local flag = native and native.FLAG_VIRTUAL or 1
+  if native then cached_virtual_flag = native.FLAG_VIRTUAL or 1 end
+  return cached_virtual_flag or 1
+end
+
+local function has_virtual_flag(flags, flag)
   return bit.band(tonumber(flags) or 0, flag) ~= 0
 end
 
@@ -427,6 +434,14 @@ local function build_known_overlay(minimap_lines, player_pos, position_to_room,
 
   local current = viewport.current
   if current.x == nil or current.y == nil or current.z == nil then return nil end
+  -- Resolve the native flag once per overlay build, never once per room.
+  local virtual_flag = resolve_virtual_flag()
+  local learned_shared_ids = {}
+  if mapper.shared_id_rooms then
+    for _, ext_id in ipairs(mapper.shared_id_rooms()) do
+      learned_shared_ids[ext_id] = true
+    end
+  end
   local player_row, player_col = player_pos.row + top, player_pos.col + left
   local candidates = {}
   local shown_store_rooms, shown_store_positions = {}, {}
@@ -434,14 +449,16 @@ local function build_known_overlay(minimap_lines, player_pos, position_to_room,
     -- store_viewport filters to the current z. Keep this guard so a bad
     -- provider or stale test double can never leak another floor into the pane.
     local ext_id = numeric_ext_id(room.ext_id)
-    if not has_virtual_flag(room.flags) and ext_id and shown_room_ids[ext_id] then
+    local visible = not has_virtual_flag(room.flags, virtual_flag)
+      and not (ext_id and learned_shared_ids[ext_id])
+    if visible and ext_id and shown_room_ids[ext_id] then
       local key = shown_cells[ext_id]
       if key then
         local row, col = key:match("^(%d+),(%d+)$")
         shown_store_rooms[room.id] = room
         shown_store_positions[room.id] = { row = tonumber(row), col = tonumber(col) }
       end
-    elseif not has_virtual_flag(room.flags)
+    elseif visible
         and room.x ~= nil and room.y ~= nil and room.z == current.z then
       local row = player_row + (room.y - current.y) * 2
       local col = player_col + (room.x - current.x) * 2
@@ -959,6 +976,8 @@ end
 --------------------------------------------------------------------------------
 
 function M.on_load()
+  native_map_resolution_attempted = false
+  cached_virtual_flag = nil
   -- Load settings
   store.load()
   local data = store.get()

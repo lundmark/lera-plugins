@@ -27,8 +27,10 @@ ui = { box = function() end, rect = function() return {} end, text = function() 
 
 local command_spec
 local real_require = require
+local map_require_calls = 0
 require = function(name)
   if name == "map" then
+    map_require_calls = map_require_calls + 1
     if type(_G.map) == "table" then return _G.map end
     error("module 'map' not found")
   end
@@ -50,8 +52,17 @@ end
 package.loaded.mapper = nil
 local mapper = require("mapper")
 mapper.on_load()
-check("fallback reports store unavailable", mapper.store_available() == false,
-  mapper.store_available())
+local require_calls_after_load = map_require_calls
+local fallback_available = mapper.store_available()
+mapper.store_available()
+check("fallback reports store unavailable", fallback_available == false,
+  fallback_available)
+check("missing native module is not required again within a load",
+  map_require_calls == require_calls_after_load, map_require_calls - require_calls_after_load)
+mapper.on_load()
+check("on_load retries missing native module once",
+  map_require_calls == require_calls_after_load + 1,
+  map_require_calls - require_calls_after_load)
 check("fallback still writes mapper json", (function()
   mapper.save()
   return saved and saved.rooms ~= nil

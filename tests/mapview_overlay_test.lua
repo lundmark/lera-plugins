@@ -57,6 +57,9 @@ local store_rooms = {
   -- Virtual rooms are retained in the store but never belong in the overlay.
   { id = 16, ext_id = "306", name = "Virtual west", area = "Town",
     x = -1, y = 0, z = 0, flags = map.FLAG_VIRTUAL, exits = {} },
+  -- A learned shared ID can remain in a foreign row, but must not be overlaid.
+  { id = 17, ext_id = "307", name = "Foreign learned west", area = "Town",
+    x = -1, y = 0, z = 0, flags = 0, exits = {} },
 }
 
 local memory_rooms = {
@@ -71,6 +74,7 @@ local mapper = {
   list_waypoints = function() return {} end,
   store_available = function() return true end,
   store_version = function() return version end,
+  shared_id_rooms = function() return {307} end,
   store_viewport = function(_, _, _)
     query_calls = query_calls + 1
     return { current = store_rooms[1], rooms = store_rooms, truncated = false }
@@ -156,6 +160,7 @@ check("mud-shown north room remains", select(2, plain:gsub("O", "")) >= 2, plain
 check("mud-shown displaced room is not duplicated",
   count_fixed(raw, known_sgr .. "O") == 1, plain)
 check("virtual room is not overlaid", not plain:find("O @", 1, true), plain)
+check("learned shared-id foreign row is not overlaid", not plain:find("O @", 1, true), plain)
 check("different z room is not added", count_fixed(raw, known_sgr .. "O") == 1, plain)
 local in_bounds = true
 for _, line in ipairs(lines) do

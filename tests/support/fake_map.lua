@@ -37,7 +37,7 @@ function M.new(opts)
     NULL = {},
     _calls = {
       import_legacy = 0, rooms_in_box = 0, neighbourhood = 0,
-      upsert_room = 0, update_room = 0, set_position = 0,
+      get_room = 0, upsert_room = 0, update_room = 0, set_position = 0,
       exits = 0, add_exit = 0, remove_exit = 0, delete_room = 0,
       batch = 0, flush = 0, last_error = 0,
     },
@@ -184,6 +184,7 @@ function M.new(opts)
   end
 
   function api.get_room(id)
+    api._calls.get_room = api._calls.get_room + 1
     return room_result(state.rooms[id], false)
   end
 
@@ -237,11 +238,16 @@ function M.new(opts)
       id = state.next_exit, from = from_id, weight = 1, locked = false, door = 0,
     }
     if not existing then state.next_exit = state.next_exit + 1 end
-    if fields.to == api.NULL then e.to = nil elseif fields.to ~= nil then e.to = fields.to end
+    if fields.to == api.NULL then
+      e.to, e.to_ext_id = nil, nil
+    elseif fields.to ~= nil then
+      e.to = fields.to
+      e.to_ext_id = state.rooms[fields.to] and state.rooms[fields.to].ext_id or nil
+    end
     local to_ext = fields.to_ext
     if to_ext == nil then to_ext = fields.to_ext_id end
     if to_ext == api.NULL then
-      e.to_ext_id = nil
+      e.to, e.to_ext_id = nil, nil
     elseif to_ext ~= nil then
       e.to_ext_id = to_ext
       e.to = nil

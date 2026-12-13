@@ -713,11 +713,15 @@ rooms and exits survive plugin reloads. Waypoints, virtual-room flags and
 
 Mapper owns only rooms it created or imported. For those rooms the MUD exit set
 is authoritative, including removal of any stored exit the current snapshot no
-longer lists. Shared-store rooms without mapper/legacy ownership metadata are
-read into the working view when enumerable, but mapper never changes their
-fields, timestamps, positions, or exits. Native writes are diffed against the
-cached room/exit state, grouped with `map.batch()`, and skipped when nothing
-changed. Area rooms come from `areas()/area_rooms()`; every mapper-owned
+longer lists. On every visit to an existing room, mapper makes one constant-cost
+live `get_room()` read so another writer's exit or ownership change cannot be
+hidden by its cache. The cache then skips unchanged field, position and exit
+writes; `last_seen` normally changes on a later re-entry, so that re-entry still
+upserts the timestamp. Shared-store rooms without mapper/legacy ownership
+metadata are read into the working view when enumerable, but mapper never
+changes their fields, timestamps, positions, or exits. Changed native writes
+are grouped with `map.batch()`. Area rooms come from `areas()/area_rooms()`;
+every mapper-owned
 area-less room is recovered exhaustively through the persisted external-ID
 ownership index because `map.find()` has no cursor and caps results at 500.
 
@@ -731,15 +735,20 @@ to a build without the module therefore exposes only the older data left in
 that file, not rooms or edits recorded since migration.
 
 Generated virtual-room areas normally map like any other area when Room.Info
-provides a unique ID. If a move produces a different name or exit set under the
-same ID (or a changed snapshot would place that ID at a different grid cell),
-mapper learns that ID as shared and stops mapping it. The learned set is stored
-in `plugin.mapper.shared_id_rooms` metadata (or `mapper.json` in legacy mode),
-and mapper removes only its owned record plus inbound exits from other owned
-rooms. Foreign records and exits remain untouched. A future truthy
-`Room.Info.no_explorer` flag uses the same predicate immediately. The existing
-case-insensitive Chaos Sea name ignore remains a separate rule. `/map vr` lists
-learned IDs; `/map vr forget <id>` removes one from the learned set.
+provides a unique ID. Mapper learns an ID as shared only after a real move and a
+changed snapshot, when at least one resolved exit points back to that same ID
+and no resolved exit points to a different room. The position-mismatch rule uses
+the same self-destination evidence. This deliberately does not detect uniform
+generated rooms whose snapshots are identical; those remain mapped until the
+mudlib ships its authoritative `Room.Info.no_explorer` field. The learned set is
+stored in `plugin.mapper.shared_id_rooms` metadata (or `mapper.json` in legacy
+mode), and mapper removes only its owned record plus inbound exits from other
+owned rooms. Foreign records and exits remain untouched and `mapview` filters a
+learned ID even if a foreign row remains. A truthy `Room.Info.no_explorer` flag
+is authoritative for that frame and cleans up owned data without adding the ID
+to the learned set or `/map vr`. The existing case-insensitive Chaos Sea name
+ignore remains a separate rule. `/map vr` lists learned IDs; `/map vr forget
+<id>` removes one from the learned set.
 
 `mapview` uses a muted teal room glyph and a dimmer teal corridor glyph for
 rooms and connecting exits that are known in the store but absent from the

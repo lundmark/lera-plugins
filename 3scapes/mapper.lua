@@ -20,9 +20,11 @@ local MAP_STORE_UNAVAILABLE = "map store unavailable (needs a Lera build with "
 -- and use boundaries instead of permanently capturing the load-time value.
 local native_map
 local failed_native_map
+local native_map_resolution_attempted = false
 local function resolve_native_map()
   local candidate = type(rawget(_G, "map")) == "table" and rawget(_G, "map") or nil
-  if not candidate then
+  if not candidate and not native_map_resolution_attempted then
+    native_map_resolution_attempted = true
     local ok, mod = pcall(require, "map")
     if ok and type(mod) == "table" then candidate = mod end
   end
@@ -65,7 +67,6 @@ rawset(_G, "__mapper_store_write_version", store_write_version)
 local store_failure_reported = {}
 local store_errors = {}
 local last_store_error = nil
-local last_async_error_reported = nil
 local store_unavailable_message = MAP_STORE_UNAVAILABLE
 local layer_z = {}
 
@@ -221,10 +222,6 @@ local function poll_async_writer_error()
     err = tostring(err)
     last_store_error = err
     store_errors.async_writer = err
-    if err ~= last_async_error_reported then
-      print("[mapper] map async writer failed: " .. err)
-      last_async_error_reported = err
-    end
   end
 end
 
@@ -300,12 +297,16 @@ local function encoded_id_set(values)
   return table.concat(ids, ",")
 end
 
-local function encoded_owned_store_exts(extra_ext)
+local function encoded_owned_store_exts(extra_ext, excluded_ext)
   local seen, ext_ids = {}, {}
   for ext_id in pairs(owned_store_exts) do
-    if not seen[ext_id] then seen[ext_id], ext_ids[#ext_ids + 1] = true, ext_id end
+    if ext_id ~= excluded_ext and not seen[ext_id] then
+      seen[ext_id], ext_ids[#ext_ids + 1] = true, ext_id
+    end
   end
-  if extra_ext and not seen[extra_ext] then ext_ids[#ext_ids + 1] = extra_ext end
+  if extra_ext and extra_ext ~= excluded_ext and not seen[extra_ext] then
+    ext_ids[#ext_ids + 1] = extra_ext
+  end
   table.sort(ext_ids, function(a, b) return tonumber(a) < tonumber(b) end)
   return table.concat(ext_ids, ",")
 end
@@ -522,22 +523,41 @@ local function write_room_to_store(room, error_path)
     end
     store_id = lookup_result
   end
-  if store_id and not stored then
+  -- One live row read per existing room entry is intentional. It makes both
+  -- ownership and the authoritative exit diff observe other writers, while
+  -- remaining constant-cost regardless of the number of exits.
+  if store_id then
     local get_ok, result, get_err = pcall(native_map.get_room, store_id)
     if not get_ok then return store_write_result(error_path, false, result) end
     if result == nil and get_err ~= nil then
       return store_write_result(error_path, false, get_err)
     end
     stored = result
-    if stored then stored_room_by_ext[ext_id] = copy_table(stored) end
+    if stored then
+      stored_room_by_ext[ext_id] = copy_table(stored)
+      store_id_by_ext[ext_id] = store_id
+      store_ext_by_id[store_id] = ext_id
+      store_flags_by_ext[ext_id] = stored.flags or 0
+    else
+      stored_room_by_ext[ext_id] = nil
+      store_id_by_ext[ext_id] = nil
+      store_ext_by_id[store_id] = nil
+      store_flags_by_ext[ext_id] = nil
+      owned_store_ids[store_id] = nil
+      owned_store_exts[ext_id] = nil
+      store_id = nil
+    end
   end
   local flags = stored and stored.flags or store_flags_by_ext[ext_id] or 0
-  local store_owned = stored and store_room_owned(stored)
-    or (store_id and owned_store_ids[store_id] == true) or false
+  local store_owned = stored and store_room_owned(stored) or false
   local will_own = store_id == nil or store_owned
   -- The shared native graph is not a claim-by-observation store. Foreign rooms
   -- may update mapper's working state, but no field, position, timestamp or exit.
-  if not will_own then return store_write_result(error_path, true) end
+  if not will_own then
+    owned_store_ids[store_id] = nil
+    owned_store_exts[ext_id] = nil
+    return store_write_result(error_path, true)
+  end
   local persist_ownership = will_own and not persisted_owned_store_exts[ext_id]
   flags = virtual_flags(flags or 0, room.virtual)
   local z = room._store_z
@@ -588,6 +608,7 @@ local function write_room_to_store(room, error_path)
   for _, dir in ipairs(room.exits or {}) do
     local destination = room.connections[dir]
     desired_exits[dir] = destination and destination ~= room.id
+      and not shared_id_rooms[tostring(destination)]
       and tostring(destination) or false
   end
   local remove_dirs, add_dirs = {}, {}
@@ -623,8 +644,10 @@ local function write_room_to_store(room, error_path)
       store_must(native_map.remove_exit(id, dir))
     end
     for _, dir in ipairs(add_dirs) do
-      local fields_for_exit = {}
-      if desired_exits[dir] then fields_for_exit.to_ext = desired_exits[dir] end
+      local fields_for_exit = { to = native_map.NULL }
+      if desired_exits[dir] then
+        fields_for_exit = { to_ext = desired_exits[dir] }
+      end
       store_must(native_map.add_exit(id, dir, fields_for_exit))
     end
     if persist_ownership then
@@ -834,18 +857,21 @@ local function remove_working_room(room_id)
   map.current_room_id = nil
 end
 
-local function persist_shared_id_rooms(cleanup_ext)
+local function persist_shared_id_rooms(cleanup_ext, write_shared_meta)
+  if write_shared_meta == nil then write_shared_meta = true end
   local encoded = encoded_id_set(shared_id_rooms)
   if not native_map then
-    save_map()
-    return true
+    if write_shared_meta then save_map() end
+    return true, { target_owned = false, removed_sources = {} }
   end
+  local cleanup = { target_id = nil, target_owned = false, removed_sources = {} }
   local ok, result, batch_err = pcall(native_map.batch, function()
     local target_id, lookup_err
     if cleanup_ext then
       target_id, lookup_err = native_map.room_by_ext(cleanup_ext)
       if not target_id and lookup_err then error(lookup_err, 0) end
     end
+    cleanup.target_id = target_id
     if target_id then
       local incoming, incoming_err = native_map.incoming(target_id)
       store_must(incoming, incoming_err)
@@ -854,21 +880,24 @@ local function persist_shared_id_rooms(cleanup_ext)
         if not source and source_err then error(source_err, 0) end
         if source and store_room_owned(source) then
           store_must(native_map.remove_exit(edge.from, edge.dir))
-          if source.ext_id and stored_room_by_ext[source.ext_id] then
-            stored_room_by_ext[source.ext_id].exits[edge.dir] = nil
-          end
+          cleanup.removed_sources[#cleanup.removed_sources + 1] = {
+            ext_id = source.ext_id, dir = edge.dir,
+          }
         end
       end
       local target, target_err = native_map.get_room(target_id)
       if not target and target_err then error(target_err, 0) end
       if target and store_room_owned(target) then
+        cleanup.target_owned = true
         store_must(native_map.delete_room(target_id))
       end
     end
-    store_must(native_map.meta_set(SHARED_ID_ROOMS_META,
-      encoded ~= "" and encoded or nil))
-    if cleanup_ext then
-      local owned = encoded_owned_store_exts()
+    if write_shared_meta then
+      store_must(native_map.meta_set(SHARED_ID_ROOMS_META,
+        encoded ~= "" and encoded or nil))
+    end
+    if cleanup_ext and cleanup.target_owned then
+      local owned = encoded_owned_store_exts(nil, cleanup_ext)
       store_must(native_map.meta_set(OWNED_ROOMS_META, owned ~= "" and owned or nil))
     end
     return true
@@ -876,9 +905,28 @@ local function persist_shared_id_rooms(cleanup_ext)
   if not ok or not result then
     return store_write_result("virtual_mark", false, ok and batch_err or result)
   end
+  for _, removed in ipairs(cleanup.removed_sources) do
+    local cached = removed.ext_id and stored_room_by_ext[removed.ext_id]
+    if cached and cached.exits then cached.exits[removed.dir] = nil end
+  end
   advance_store_version()
   store_write_result("virtual_mark", true)
-  return true
+  return true, cleanup
+end
+
+local function apply_owned_cleanup(ext_id, cleanup)
+  if not cleanup or not cleanup.target_owned then return end
+  owned_store_exts[ext_id] = nil
+  persisted_owned_store_exts[ext_id] = nil
+  stored_room_by_ext[ext_id] = nil
+  local store_id = cleanup.target_id or store_id_by_ext[ext_id]
+  store_id_by_ext[ext_id] = nil
+  store_flags_by_ext[ext_id] = nil
+  if store_id then
+    owned_store_ids[store_id] = nil
+    store_ext_by_id[store_id] = nil
+  end
+  mark_ownership_index_persisted()
 end
 
 local function learn_shared_id(room_id)
@@ -888,23 +936,14 @@ local function learn_shared_id(room_id)
     return true
   end
   shared_id_rooms[ext_id] = true
-  remove_working_room(room_id)
-  local was_owned = owned_store_exts[ext_id]
-    or (stored_room_by_ext[ext_id] and store_room_owned(stored_room_by_ext[ext_id]))
-  if was_owned then owned_store_exts[ext_id] = nil end
-  local ok = persist_shared_id_rooms(ext_id)
-  if not ok and was_owned then owned_store_exts[ext_id] = true end
-  if ok and was_owned then
-    local store_id = store_id_by_ext[ext_id]
-    if store_id then owned_store_ids[store_id] = nil end
-    persisted_owned_store_exts[ext_id] = nil
-    stored_room_by_ext[ext_id] = nil
-    store_id_by_ext[ext_id] = nil
-    if store_id then store_ext_by_id[store_id] = nil end
-    store_flags_by_ext[ext_id] = nil
-    mark_ownership_index_persisted()
+  local ok, cleanup = persist_shared_id_rooms(ext_id, true)
+  if not ok then
+    shared_id_rooms[ext_id] = nil
+    return false
   end
-  return ok
+  remove_working_room(room_id)
+  apply_owned_cleanup(ext_id, cleanup)
+  return true
 end
 
 local function predicted_position(room_id, destinations)
@@ -953,22 +992,40 @@ local function hydrate_room_by_ext(room_id)
 end
 
 -- Core room processing logic - called when we detect a room change
-local function process_room(rid, name, exits, destinations, area, raw,
-                            frame_can_be_move)
+local function shared_id_destination_evidence(rid, destinations)
+  local has_self_destination = false
+  for _, destination in pairs(destinations or {}) do
+    destination = tonumber(destination)
+    if destination and destination > 0 then
+      if destination == rid then
+        has_self_destination = true
+      else
+        return false
+      end
+    end
+  end
+  return has_self_destination
+end
+
+local function process_room(rid, name, exits, destinations, area, raw)
   maybe_activate_native_map()
   poll_async_writer_error()
   if not rid or rid == 0 then return end
-  local moved = move_observed or frame_can_be_move
+  local moved = move_observed
+    or (last_room_snapshot ~= nil and last_room_snapshot.id ~= rid)
   move_observed = false
 
   local snapshot = {
     id = rid, name = name, area = area, exits = exits or {}, raw = raw,
   }
   local signature = snapshot_signature(snapshot)
+  local shared_id_evidence = shared_id_destination_evidence(rid, destinations)
 
   if M.is_unmappable(snapshot) then
     if by_gmcp_flag(snapshot) and not by_learned_shared_id(snapshot) then
-      learn_shared_id(rid)
+      remove_working_room(rid)
+      local ok, cleanup = persist_shared_id_rooms(tostring(rid), false)
+      if ok then apply_owned_cleanup(tostring(rid), cleanup) end
     else
       map.current_room_id = nil
     end
@@ -976,7 +1033,8 @@ local function process_room(rid, name, exits, destinations, area, raw,
     return
   end
 
-  if moved and last_room_snapshot and last_room_snapshot.id == rid
+  if moved and shared_id_evidence and last_room_snapshot
+      and last_room_snapshot.id == rid
       and last_room_snapshot.signature ~= signature then
     learn_shared_id(rid)
     last_room_snapshot = { id = rid, signature = signature }
@@ -1014,7 +1072,7 @@ local function process_room(rid, name, exits, destinations, area, raw,
   local is_new_room = (room == nil)
 
   local observed = observed_snapshot_by_id[tostring(rid)]
-  if moved and room and observed and observed ~= signature then
+  if moved and shared_id_evidence and room and observed and observed ~= signature then
     local predicted_x, predicted_y, predicted_layer = predicted_position(rid, destinations)
     if predicted_x and (predicted_x ~= room.x or predicted_y ~= room.y
         or predicted_layer ~= room.layer) then
@@ -1065,7 +1123,7 @@ local function process_room(rid, name, exits, destinations, area, raw,
   -- older map carries: an invented direction was never an exit.
   local kept = {}
   for dir, dest in pairs(room.connections) do
-    if exit_set[dir] then kept[dir] = dest end
+    if exit_set[dir] and not shared_id_rooms[tostring(dest)] then kept[dir] = dest end
   end
   room.connections = kept
 
@@ -1075,7 +1133,8 @@ local function process_room(rid, name, exits, destinations, area, raw,
     -- destination equal to this room's OWN id is equally useless -- a
     -- self-referential edge cannot move you anywhere -- and it is the signature
     -- of an area whose rooms all share one id.
-    if dest and dest > 0 and dest ~= rid then
+    if dest and dest > 0 and dest ~= rid
+        and not shared_id_rooms[tostring(dest)] then
       room.connections[normalize_dir(dir)] = dest
     end
   end
@@ -1285,8 +1344,7 @@ local function on_roominfo_change(new_room, old_room)
     info and info.exits or (roominfo.exits and roominfo.exits() or {}),
     roominfo.exit_destinations and roominfo.exit_destinations() or {},
     info and info.area or (roominfo.area and roominfo.area() or nil),
-    info and (info.raw or info) or nil,
-    roominfo_callback_kind == "info")
+    info and (info.raw or info) or nil)
 end
 
 local function on_room_move(new_room, old_room)
@@ -1589,7 +1647,9 @@ function M.forget_shared_id(room_id)
   local ext_id = tostring(id)
   if not shared_id_rooms[ext_id] then return false end
   shared_id_rooms[ext_id] = nil
-  return persist_shared_id_rooms(nil)
+  local ok = persist_shared_id_rooms(nil, true)
+  if not ok then shared_id_rooms[ext_id] = true end
+  return ok
 end
 
 -- Mapping mode is retired: Room.Info names every exit's destination, so
@@ -2060,6 +2120,7 @@ end
 --------------------------------------------------------------------------------
 
 function M.on_load()
+  native_map_resolution_attempted = false
   observed_snapshot_by_id = {}
   last_room_snapshot = nil
   load_map()
