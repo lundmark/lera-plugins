@@ -735,34 +735,39 @@ to a build without the module therefore exposes only the older data left in
 that file, not rooms or edits recorded since migration.
 
 Generated virtual-room areas normally map like any other area when Room.Info
-provides a unique ID. Until the mudlib's authoritative `Room.Info.no_explorer`
-field ships broadly, client-side shared-ID detection is deliberately a
-best-effort fallback. A Room.Info name or ID change is observed as a move; mapper
-requires two consecutive changed move observations for the same ID, and every
-listed exit on both frames must resolve to that ID (no zero or different
-destination). A same-room refresh or one in-place light/dark rename therefore
-cannot learn an ID. Same-name generated rooms and identical snapshots are not
-detected at all, even if their exits differ, because roominfo reports no move in
-those cases.
+provides a unique ID. `Room.Info.no_explorer` is an integer `0` or `1` and is
+authoritative for that frame: only `1` means unmappable (`true` is also accepted
+defensively); `0`, `false`, `nil`, strings, and other values do not flag the
+room. Dark, blind, and fallback frames with `num = 0` and `no_explorer = 0` are
+therefore not VR evidence. A missing field identifies an old server, so
+client-side shared-ID detection remains as a deliberately best-effort fallback.
+A Room.Info name or ID change is observed as a move; mapper requires two
+consecutive changed move observations for the same ID, and every listed exit on
+both frames must resolve to that ID (no zero or different destination). An
+identical same-room refresh is neutral: it provides no evidence but does not
+reset evidence from actual moves. One in-place light/dark rename cannot learn an
+ID. Same-name generated rooms are not detected, even if their exits differ,
+because roominfo reports no move in those cases.
 
 Learned IDs are scoped by normalized autologin username. Lera exposes only the
 profile identifier and 3s sends no character-name GMCP package, so a manual
 login with no configured autologin uses the explicit `unknown-character`
 fallback; `/map vr` prints a one-time hint. Native sets are stored under
 `plugin.mapper.shared_id_rooms.<encoded-character-key>`; the old profile-wide
-key migrates once to the first current character (or the fallback). Legacy mode
-stores the same per-character table in `mapper.json`.
+key migrates lazily to the first non-unknown character, never to the temporary
+fallback key. Legacy mode stores the same per-character table in `mapper.json`
+and follows the same lazy migration rule.
 
 Learning only marks and suppresses an ID: its stored owned row and inbound exits
 remain intact, while the room is excluded from mapper's working graph, overlay,
 positioning and pathing. `/map vr forget <id>` unlearns it and restores that
 data. Destructive cleanup requires `/map vr purge <id> confirm`, which removes
-only mapper-owned data, or a truthy `Room.Info.no_explorer` flag. That flag is
-authoritative for its frame, deletes owned target/inbound data when present, and
-is never added to the learned set or `/map vr`; it is expected to ship soon.
-Foreign rows and exits remain untouched. The case-insensitive Chaos Sea name
-ignore remains a separate rule. Use `/map vr help` for the concise in-client
-summary.
+only mapper-owned data, or `Room.Info.no_explorer == 1` (with boolean `true`
+accepted defensively). The authoritative field deletes owned target/inbound
+data when present and is never persisted into the learned set or shown by
+`/map vr`. Foreign rows and exits remain untouched. The case-insensitive Chaos
+Sea name ignore remains a separate rule. Use `/map vr help` for the concise
+in-client summary.
 
 `mapview` uses a muted teal room glyph and a dimmer teal corridor glyph for
 rooms and connecting exits that are known in the store but absent from the

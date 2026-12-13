@@ -34,7 +34,7 @@ local minimap = {
   room_name = function() return "" end,
 }
 
-local version, query_calls, freshness_calls = 1, 0, 0
+local version, query_calls, freshness_calls, shared_id_calls = 1, 0, 0, 0
 local store_rooms = {
   { id = 11, ext_id = "301", name = "Square", area = "Town",
     x = 0, y = 0, z = 0, flags = 0,
@@ -74,7 +74,10 @@ local mapper = {
   list_waypoints = function() return {} end,
   store_available = function() return true end,
   store_version = function() return version end,
-  shared_id_rooms = function() return {307} end,
+  shared_id_rooms = function()
+    shared_id_calls = shared_id_calls + 1
+    return {307}
+  end,
   store_viewport = function(_, _, _)
     query_calls = query_calls + 1
     return { current = store_rooms[1], rooms = store_rooms, truncated = false }
@@ -174,6 +177,7 @@ check("overlay render colours the grid only once", freshness_calls == 1, freshne
 
 render()
 check("unchanged render uses overlay cache", query_calls == 1, query_calls)
+check("unchanged render reuses cached learned ids", shared_id_calls == 1, shared_id_calls)
 
 -- A known room whose target cell already contains an uncorrelated MUD room was
 -- not drawn, so it must not provide an endpoint for a teal corridor either.

@@ -61,6 +61,7 @@ local shared_id_rooms = {}
 local active_character_key = nil
 local unknown_character_hint_printed = false
 local legacy_shared_id_rooms_by_character = {}
+local legacy_profile_shared_id_rooms = nil
 local legacy_all_rooms = {}
 local last_room_snapshot = nil
 local shared_id_candidate_id = nil
@@ -371,6 +372,7 @@ local function legacy_room_from_store(stored)
     area = stored.area,
     exits = {},
     connections = {},
+    suppressed_connections = {},
     x = stored.x or 0,
     y = stored.y or 0,
     layer = layer,
@@ -397,8 +399,12 @@ local function suppress_shared_rooms_from_working()
     if id then map.rooms[id] = nil end
   end
   for _, room in pairs(map.rooms) do
+    room.suppressed_connections = room.suppressed_connections or {}
     for dir, destination in pairs(room.connections or {}) do
-      if shared_id_rooms[tostring(destination)] then room.connections[dir] = nil end
+      if shared_id_rooms[tostring(destination)] then
+        room.suppressed_connections[dir] = destination
+        room.connections[dir] = nil
+      end
     end
   end
   if map.current_room_id and shared_id_rooms[tostring(map.current_room_id)] then
@@ -415,7 +421,7 @@ local function native_shared_id_set(character_key)
 
   local values = {}
   restore_id_set(scoped, values)
-  if old ~= nil then
+  if old ~= nil and character_key ~= UNKNOWN_CHARACTER_KEY then
     restore_id_set(old, values)
     local encoded = encoded_id_set(values)
     store_must(native_map.batch(function()
@@ -551,6 +557,15 @@ local function migrate_legacy_store()
   local complete = counts
     or (err == "legacy mapper data is unavailable" and not legacy_present)
   if complete then
+    local function merge_learned_meta(key, encoded)
+      local values = {}
+      local existing, existing_err = native_map.meta_get(key)
+      if existing == nil and existing_err ~= nil then error(existing_err, 0) end
+      restore_id_set(existing, values)
+      restore_id_set(encoded, values)
+      local merged = encoded_id_set(values)
+      store_must(native_map.meta_set(key, merged ~= "" and merged or nil))
+    end
     if counts and legacy_data and type(legacy_data.rooms) == "table" then
       local old_index, index_err = native_map.meta_get(OWNED_ROOMS_META)
       if old_index == nil and index_err ~= nil then error(index_err, 0) end
@@ -571,6 +586,19 @@ local function migrate_legacy_store()
       if encoded ~= "" then
         store_must(native_map.meta_set(OWNED_ROOMS_META, encoded))
         mark_ownership_index_persisted()
+      end
+    end
+    if counts and legacy_data then
+      for character_key, encoded in pairs(
+          type(legacy_data.shared_id_rooms_by_character) == "table"
+            and legacy_data.shared_id_rooms_by_character or {}) do
+        if type(character_key) == "string" and character_key ~= "" then
+          merge_learned_meta(shared_id_meta_key(character_key), encoded)
+        end
+      end
+      if legacy_data.shared_id_rooms ~= nil then
+        merge_learned_meta(LEGACY_SHARED_ID_ROOMS_META,
+          legacy_data.shared_id_rooms)
       end
     end
     store_must(native_map.meta_set("plugin.mapper.legacy_imported", "1"))
@@ -631,10 +659,32 @@ local function resolve_live_store_room(ext_id)
   return store_id, stored
 end
 
+local function room_for_legacy_store(room, previous)
+  local stored = copy_table(room)
+  stored.connections = stored.connections or {}
+  local listed_exits = {}
+  for _, dir in ipairs(stored.exits or {}) do
+    listed_exits[normalize_dir(dir)] = true
+  end
+  for dir, destination in pairs(stored.suppressed_connections or {}) do
+    stored.connections[dir] = destination
+  end
+  if previous then
+    for dir, destination in pairs(previous.connections or {}) do
+      if stored.connections[dir] == nil and listed_exits[dir]
+          and shared_id_rooms[tostring(destination)] then
+        stored.connections[dir] = destination
+      end
+    end
+  end
+  stored.suppressed_connections = nil
+  return stored
+end
+
 local function write_room_to_store(room, error_path)
   error_path = error_path or "room_write"
   if not native_map then
-    legacy_all_rooms[room.id] = copy_table(room)
+    legacy_all_rooms[room.id] = room_for_legacy_store(room, legacy_all_rooms[room.id])
     return true
   end
   local ext_id = tostring(room.id)
@@ -715,8 +765,8 @@ local function write_room_to_store(room, error_path)
   local desired_exits = {}
   for _, dir in ipairs(room.exits or {}) do
     local destination = room.connections[dir]
+      or (room.suppressed_connections and room.suppressed_connections[dir])
     desired_exits[dir] = destination and destination ~= room.id
-      and not shared_id_rooms[tostring(destination)]
       and tostring(destination) or false
   end
   local remove_dirs, add_dirs = {}, {}
@@ -795,17 +845,7 @@ end
 
 local function sync_legacy_all_rooms()
   for id, room in pairs(map.rooms) do
-    local previous = legacy_all_rooms[id]
-    local stored = copy_table(room)
-    if previous then
-      stored.connections = stored.connections or {}
-      for dir, destination in pairs(previous.connections or {}) do
-        if shared_id_rooms[tostring(destination)] then
-          stored.connections[dir] = destination
-        end
-      end
-    end
-    legacy_all_rooms[id] = stored
+    legacy_all_rooms[id] = room_for_legacy_store(room, legacy_all_rooms[id])
   end
 end
 
@@ -821,6 +861,9 @@ local function save_map(opts)
     waypoints = map.waypoints,
     shared_id_rooms_by_character = copy_table(legacy_shared_id_rooms_by_character),
   }
+  if legacy_profile_shared_id_rooms ~= nil then
+    save_data.shared_id_rooms = legacy_profile_shared_id_rooms
+  end
 
   for id, room in pairs(legacy_all_rooms) do
     save_data.rooms[tostring(id)] = {
@@ -858,12 +901,15 @@ end
 local function load_legacy_data(data, character_key)
   data = type(data) == "table" and data or {}
   legacy_shared_id_rooms_by_character = copy_table(data.shared_id_rooms_by_character or {})
+  legacy_profile_shared_id_rooms = data.shared_id_rooms
   local migrated = false
-  if data.shared_id_rooms ~= nil then
+  if legacy_profile_shared_id_rooms ~= nil
+      and character_key ~= UNKNOWN_CHARACTER_KEY then
     local merged = {}
     restore_id_set(legacy_shared_id_rooms_by_character[character_key], merged)
-    restore_id_set(data.shared_id_rooms, merged)
+    restore_id_set(legacy_profile_shared_id_rooms, merged)
     legacy_shared_id_rooms_by_character[character_key] = encoded_id_set(merged)
+    legacy_profile_shared_id_rooms = nil
     migrated = true
   end
   shared_id_rooms = {}
@@ -968,10 +1014,27 @@ local function ensure_character_context()
       store_write_result("character_switch", false, save_err)
       return false
     end
+    local migrated = false
+    if legacy_profile_shared_id_rooms ~= nil
+        and character_key ~= UNKNOWN_CHARACTER_KEY then
+      local merged = {}
+      restore_id_set(legacy_shared_id_rooms_by_character[character_key], merged)
+      restore_id_set(legacy_profile_shared_id_rooms, merged)
+      legacy_shared_id_rooms_by_character[character_key] = encoded_id_set(merged)
+      legacy_profile_shared_id_rooms = nil
+      migrated = true
+    end
     shared_id_rooms = {}
     restore_id_set(legacy_shared_id_rooms_by_character[character_key], shared_id_rooms)
     active_character_key = character_key
     rebuild_legacy_working()
+    if migrated then
+      local migrated_saved, migrated_err = save_map({ skip_sync = true })
+      if not migrated_saved then
+        store_write_result("character_switch", false, migrated_err)
+        return false
+      end
+    end
   end
   advance_store_version()
   return true
@@ -982,7 +1045,9 @@ end
 --------------------------------------------------------------------------------
 
 local function by_gmcp_flag(snapshot)
-  return type(snapshot.raw) == "table" and not not snapshot.raw.no_explorer
+  if type(snapshot.raw) ~= "table" then return false end
+  local value = snapshot.raw.no_explorer
+  return value == 1 or value == true
 end
 
 local function by_learned_shared_id(snapshot)
@@ -1030,8 +1095,12 @@ end
 local function remove_working_room(room_id)
   map.rooms[room_id] = nil
   for _, room in pairs(map.rooms) do
+    room.suppressed_connections = room.suppressed_connections or {}
     for dir, destination in pairs(room.connections or {}) do
-      if destination == room_id then room.connections[dir] = nil end
+      if destination == room_id then
+        room.suppressed_connections[dir] = destination
+        room.connections[dir] = nil
+      end
     end
   end
   map.current_room_id = nil
@@ -1057,30 +1126,50 @@ local function persist_shared_id_rooms()
   return store_write_result("virtual_mark", true)
 end
 
-local function cleanup_owned_room(cleanup_ext)
+local function cleanup_owned_room(cleanup_ext, forget_learned)
   local cleanup = { target_id = nil, target_owned = false, removed_sources = {} }
+  local was_learned = forget_learned and shared_id_rooms[cleanup_ext] == true
+  local old_legacy_scoped
+  if was_learned then
+    shared_id_rooms[cleanup_ext] = nil
+    if not native_map then
+      old_legacy_scoped = legacy_shared_id_rooms_by_character[active_character_key]
+      local encoded = encoded_id_set(shared_id_rooms)
+      legacy_shared_id_rooms_by_character[active_character_key] =
+        encoded ~= "" and encoded or nil
+    end
+  end
+
   if not native_map then
     local room_id = numeric_ext_id(cleanup_ext)
-    if not room_id or not legacy_all_rooms[room_id] then return true, cleanup end
+    if (not room_id or not legacy_all_rooms[room_id]) and not was_learned then
+      return true, cleanup
+    end
     local old_all = copy_table(legacy_all_rooms)
     local old_map = copy_table(map.rooms)
     local old_current = map.current_room_id
-    cleanup.target_id, cleanup.target_owned = room_id, true
-    legacy_all_rooms[room_id] = nil
-    for source_id, room in pairs(legacy_all_rooms) do
-      for dir, destination in pairs(room.connections or {}) do
-        if destination == room_id then
-          room.connections[dir] = nil
-          cleanup.removed_sources[#cleanup.removed_sources + 1] = {
-            ext_id = tostring(source_id), dir = dir,
-          }
+    if room_id and legacy_all_rooms[room_id] then
+      cleanup.target_id, cleanup.target_owned = room_id, true
+      legacy_all_rooms[room_id] = nil
+      for source_id, room in pairs(legacy_all_rooms) do
+        for dir, destination in pairs(room.connections or {}) do
+          if destination == room_id then
+            room.connections[dir] = nil
+            cleanup.removed_sources[#cleanup.removed_sources + 1] = {
+              ext_id = tostring(source_id), dir = dir,
+            }
+          end
         end
       end
+      remove_working_room(room_id)
     end
-    remove_working_room(room_id)
     local saved, save_err = save_map({ skip_sync = true })
     if not saved then
       legacy_all_rooms, map.rooms, map.current_room_id = old_all, old_map, old_current
+      if was_learned then
+        shared_id_rooms[cleanup_ext] = true
+        legacy_shared_id_rooms_by_character[active_character_key] = old_legacy_scoped
+      end
       return store_write_result("virtual_mark", false, save_err)
     end
     return store_write_result("virtual_mark", true), cleanup
@@ -1115,16 +1204,23 @@ local function cleanup_owned_room(cleanup_ext)
       local owned = encoded_owned_store_exts(nil, cleanup_ext)
       store_must(native_map.meta_set(OWNED_ROOMS_META, owned ~= "" and owned or nil))
     end
+    if was_learned then
+      local encoded = encoded_id_set(shared_id_rooms)
+      store_must(native_map.meta_set(
+        shared_id_meta_key(active_character_key),
+        encoded ~= "" and encoded or nil))
+    end
     return true
   end)
   if not ok or not result then
+    if was_learned then shared_id_rooms[cleanup_ext] = true end
     return store_write_result("virtual_mark", false, ok and batch_err or result)
   end
   for _, removed in ipairs(cleanup.removed_sources) do
     local cached = removed.ext_id and stored_room_by_ext[removed.ext_id]
     if cached and cached.exits then cached.exits[removed.dir] = nil end
   end
-  if cleanup.target_id then advance_store_version() end
+  if cleanup.target_id or was_learned then advance_store_version() end
   store_write_result("virtual_mark", true)
   return true, cleanup
 end
@@ -1205,7 +1301,18 @@ end
 local function process_room(rid, name, exits, destinations, area, raw)
   maybe_activate_native_map()
   poll_async_writer_error()
-  if not rid or rid == 0 then return end
+  if not rid or rid == 0 then
+    if by_gmcp_flag({ raw = raw }) then
+      shared_id_candidate_id, shared_id_candidate_frames = nil, 0
+      move_observed = false
+      map.current_room_id = nil
+      last_room_snapshot = {
+        id = 0,
+        signature = snapshot_signature({ name = name, exits = exits or {} }),
+      }
+    end
+    return
+  end
   if not ensure_character_context() then return end
   local moved = move_observed
     or (last_room_snapshot ~= nil and last_room_snapshot.id ~= rid)
@@ -1215,14 +1322,20 @@ local function process_room(rid, name, exits, destinations, area, raw)
     id = rid, name = name, area = area, exits = exits or {}, raw = raw,
   }
   local signature = snapshot_signature(snapshot)
-  local shared_id_evidence = shared_id_destination_evidence(rid, exits, destinations)
+  local fallback_allowed = type(raw) ~= "table" or raw.no_explorer == nil
+  local shared_id_evidence = fallback_allowed
+    and shared_id_destination_evidence(rid, exits, destinations)
 
   if M.is_unmappable(snapshot) then
     shared_id_candidate_id, shared_id_candidate_frames = nil, 0
     if by_gmcp_flag(snapshot) then
+      local ext_id = tostring(rid)
+      local ok, cleanup = cleanup_owned_room(ext_id, true)
+      if ok then apply_owned_cleanup(ext_id, cleanup) end
+      -- The server flag is authoritative for this frame even if persistence
+      -- cleanup failed and rolled back. Never leave it as a positioning anchor
+      -- or a pathable working room while the write can be retried later.
       remove_working_room(rid)
-      local ok, cleanup = cleanup_owned_room(tostring(rid))
-      if ok then apply_owned_cleanup(tostring(rid), cleanup) end
     else
       map.current_room_id = nil
     end
@@ -1230,16 +1343,20 @@ local function process_room(rid, name, exits, destinations, area, raw)
     return
   end
 
-  local qualifying_shared_move = moved and shared_id_evidence and last_room_snapshot
+  local qualifying_shared_move = fallback_allowed and moved and shared_id_evidence
+      and last_room_snapshot
       and last_room_snapshot.id == rid
       and last_room_snapshot.signature ~= signature
+  local neutral_same_room = fallback_allowed and not moved and last_room_snapshot
+      and last_room_snapshot.id == rid
+      and last_room_snapshot.signature == signature
   if qualifying_shared_move then
     if shared_id_candidate_id == rid then
       shared_id_candidate_frames = shared_id_candidate_frames + 1
     else
       shared_id_candidate_id, shared_id_candidate_frames = rid, 1
     end
-  else
+  elseif not neutral_same_room then
     shared_id_candidate_id, shared_id_candidate_frames = nil, 0
   end
   if shared_id_candidate_frames >= 2 then
@@ -1286,6 +1403,7 @@ local function process_room(rid, name, exits, destinations, area, raw)
       area = area,
       exits = {},
       connections = {},
+      suppressed_connections = {},
       x = 0,
       y = 0,
       layer = map.current_layer,
@@ -1318,11 +1436,20 @@ local function process_room(rid, name, exits, destinations, area, raw)
   -- correlation cannot follow. A direction that has left the exit set entirely
   -- is gone for real, which is what still sheds the invented reverse edges an
   -- older map carries: an invented direction was never an exit.
-  local kept = {}
+  local kept, suppressed = {}, {}
   for dir, dest in pairs(room.connections) do
-    if exit_set[dir] and not shared_id_rooms[tostring(dest)] then kept[dir] = dest end
+    if exit_set[dir] then
+      if shared_id_rooms[tostring(dest)] then suppressed[dir] = dest
+      else kept[dir] = dest end
+    end
+  end
+  for dir, dest in pairs(room.suppressed_connections or {}) do
+    if exit_set[dir] and shared_id_rooms[tostring(dest)] then
+      suppressed[dir] = dest
+    end
   end
   room.connections = kept
+  room.suppressed_connections = suppressed
 
   for dir, dest in pairs(destinations or {}) do
     -- A destination of 0 means the server reported the exit but no usable id.
@@ -1330,9 +1457,15 @@ local function process_room(rid, name, exits, destinations, area, raw)
     -- destination equal to this room's OWN id is equally useless -- a
     -- self-referential edge cannot move you anywhere -- and it is the signature
     -- of an area whose rooms all share one id.
-    if dest and dest > 0 and dest ~= rid
-        and not shared_id_rooms[tostring(dest)] then
-      room.connections[normalize_dir(dir)] = dest
+    if dest and dest > 0 and dest ~= rid then
+      local short = normalize_dir(dir)
+      if shared_id_rooms[tostring(dest)] then
+        room.suppressed_connections[short] = dest
+        room.connections[short] = nil
+      else
+        room.connections[short] = dest
+        room.suppressed_connections[short] = nil
+      end
     end
   end
 
@@ -1463,8 +1596,10 @@ local function handle_map_command(args)
       print("[mapper] Shared-ID VR fallback detection is best-effort: it requires "
         .. "two consecutive Room.Info name/ID changes observed as moves, with every "
         .. "listed exit resolving to the room's own ID.")
-      print("[mapper] Same-name rooms and identical snapshots are not detected. "
-        .. "Room.Info.no_explorer is authoritative per frame and is expected soon.")
+      print("[mapper] Identical same-room frames are neutral. Room.Info.no_explorer "
+        .. "is authoritative per frame as integer 0/1; only 1 flags the room.")
+      print("[mapper] If no_explorer is missing, the old-server client fallback remains active. "
+        .. "Authoritative frames are never added to the learned set.")
       print("[mapper] Learned IDs are suppressed without deleting data; use forget "
         .. "to restore or purge <id> confirm to delete mapper-owned data.")
     elseif args[2] == "forget" then
@@ -1560,8 +1695,8 @@ local function on_roominfo_change(new_room, old_room)
   local info = type(new_room) == "table" and new_room
     or (roominfo.info and roominfo.info()) or nil
   local rid = info and info.room_id or roominfo.room_id()
-  if not rid or rid <= 0 then return end
-  process_room(rid, info and info.room or new_room,
+  if rid and rid < 0 then return end
+  process_room(rid or 0, info and info.room or new_room,
     info and info.exits or (roominfo.exits and roominfo.exits() or {}),
     roominfo.exit_destinations and roominfo.exit_destinations() or {},
     info and info.area or (roominfo.area and roominfo.area() or nil),
@@ -2265,6 +2400,7 @@ function M.clear()
   end
   legacy_all_rooms = {}
   legacy_shared_id_rooms_by_character = {}
+  legacy_profile_shared_id_rooms = nil
   map.rooms = {}
   map.current_room_id = nil
   map.current_layer = "default"
@@ -2343,8 +2479,8 @@ local function register_command()
       .. "vr [forget <id>|purge <id> confirm]|clear]",
     summary = "Room mapping and waypoints",
     description = "Tracks GMCP rooms and named waypoints. Room.Info.no_explorer "
-      .. "is authoritative per frame; conservative client-side shared-ID detection "
-      .. "is best-effort until that field ships broadly.",
+      .. "is authoritative per frame as integer 0/1; missing fields use conservative "
+      .. "best-effort client-side shared-ID detection.",
     accepts_args = true,
     handler = function(args)
       local words = {}

@@ -27,7 +27,7 @@ local settings = {
 }
 
 local command_id = nil
-local overlay_cache = { key = nil, value = nil }
+local overlay_cache = { key = nil, value = nil, learned_shared_ids = nil }
 local native_map_resolution_attempted = false
 local cached_virtual_flag = nil
 local MAP_STORE_UNAVAILABLE = "map store unavailable (needs a Lera build with "
@@ -423,11 +423,19 @@ local function build_known_overlay(minimap_lines, player_pos, position_to_room,
     tostring(grid_width), tostring(grid_height)}, ":")
   local cache_hit = overlay_cache.key == cache_key
   local viewport = cache_hit and overlay_cache.value or nil
+  local learned_shared_ids = cache_hit and overlay_cache.learned_shared_ids or nil
   if not cache_hit then
     local half_x = math.floor((grid_width + 1) / 4) + 1
     local half_y = math.floor((grid_height + 1) / 4) + 1
     viewport = mapper.store_viewport(current_room_id, half_x, half_y)
+    learned_shared_ids = {}
+    if mapper.shared_id_rooms then
+      for _, ext_id in ipairs(mapper.shared_id_rooms()) do
+        learned_shared_ids[ext_id] = true
+      end
+    end
     overlay_cache.key, overlay_cache.value = cache_key, viewport or false
+    overlay_cache.learned_shared_ids = learned_shared_ids
   end
   if viewport == false then viewport = nil end
   if not viewport or not viewport.current then return nil end
@@ -436,12 +444,6 @@ local function build_known_overlay(minimap_lines, player_pos, position_to_room,
   if current.x == nil or current.y == nil or current.z == nil then return nil end
   -- Resolve the native flag once per overlay build, never once per room.
   local virtual_flag = resolve_virtual_flag()
-  local learned_shared_ids = {}
-  if mapper.shared_id_rooms then
-    for _, ext_id in ipairs(mapper.shared_id_rooms()) do
-      learned_shared_ids[ext_id] = true
-    end
-  end
   local player_row, player_col = player_pos.row + top, player_pos.col + left
   local candidates = {}
   local shown_store_rooms, shown_store_positions = {}, {}
