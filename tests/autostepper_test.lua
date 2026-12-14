@@ -5,6 +5,7 @@
 -- fights and Room.Refresh supplies the next authoritative occupant snapshot.
 -- The unit stand-ins expose the same registered callbacks as roominfo and gmcp.
 package.path = "3scapes/autostepper/?.lua;3scapes/?.lua;generic/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -151,10 +152,7 @@ local command_stub = {
   unregister = function() return true end,
 }
 local real_require = require
-require = function(name)
-  if name == "command" then return command_stub end
-  return real_require(name)
-end
+require = plugin_require.test_env("3scapes/autostepper", { command = command_stub })
 
 -- roominfo stand-in. State changes only when a test delivers a new snapshot
 -- for an entry or a requested refresh, never merely because a fight ended.

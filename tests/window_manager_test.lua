@@ -1,4 +1,5 @@
 package.path = "3scapes/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 local failures = 0
 local function check(name, ok) if ok then print("CASE " .. name .. ": PASS") else failures = failures + 1; print("CASE " .. name .. ": FAIL") end end
 local registered, handler, opened = nil, nil, {}
@@ -20,7 +21,11 @@ for name, value in pairs(tools) do
 end
 plugin = { list = function() return {{name="crafting"},{name="damage_tracker"},{name="xp_monitor"},{name="status_monitor"}} end, get = function(name) return tools[name] end }
 local real_require = require
-require = function(name) if name == "command" then return { register=function(spec) registered=spec; handler=spec.handler; return 4 end, unregister=function() end } end; if name == "wm" then return { popup=popup } end; return real_require(name) end
+require = plugin_require.test_env(nil, {
+  command = { register=function(spec) registered=spec; handler=spec.handler; return 4 end,
+    unregister=function() end },
+  wm = { popup=popup },
+})
 local M = require("window_manager")
 M.on_load()
 check("registers launcher command", registered.name == "/windows" and registered.aliases[1] == "/win")

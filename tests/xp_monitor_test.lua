@@ -40,8 +40,10 @@ package.loaded["command"] = {
   register = function(spec) registered_command = spec; return "cmd" end,
   unregister = function() return true end,
 }
+local popup_window
 package.loaded["wm"] = { popup = { is_open = function() return false end,
-                                   open = function() end, close = function() end } }
+                                   open = function(window) popup_window = window end,
+                                   close = function() end } }
 mud = { send = function() end }
 local trigger_adds = 0
 trigger = { add = function() trigger_adds = trigger_adds + 1; return trigger_adds end,
@@ -67,6 +69,28 @@ check("first frame seeds total", stored.total == 4000000, stored.total)
 check("first frame records no kill", #stored.kills == 0, #stored.kills)
 check("first frame sets the reset baseline", stored.baseline == 4000000, stored.baseline)
 check("first frame saves and redraws", saves == 1 and redraws == 1)
+
+-- Exercise comma() through the public popup render path under a sandbox-like
+-- guard. The pre-fix s,k assignment attempts to create _G.k here.
+local old_global_mt = getmetatable(_G)
+rawset(_G, "k", nil)
+setmetatable(_G, { __newindex = function(t, key, value)
+  if key == "k" then error("attempted global write: k", 0) end
+  if old_global_mt and old_global_mt.__newindex then
+    return old_global_mt.__newindex(t, key, value)
+  end
+  rawset(t, key, value)
+end })
+local render_ok, render_error = pcall(function()
+  popup_window.render({
+    x = function() return 0 end, y = function() return 0 end,
+    w = function() return 80 end, h = function() return 20 end,
+  })
+end)
+setmetatable(_G, old_global_mt)
+check("comma formatting does not write global k",
+  render_ok and rawget(_G, "k") == nil, render_error)
+rawset(_G, "k", nil)
 
 -- ---- a kill's gain is attributed to the victim ------------------------------
 died_cb(nil, "a cave troll")

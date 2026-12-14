@@ -1,5 +1,6 @@
 -- Store-backed known-room overlay tests for mapview.
 package.path = "3scapes/?.lua;generic/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 -- Exercise the exported flag rather than relying on its current numeric value.
 map = { FLAG_VIRTUAL = 4 }
@@ -106,13 +107,12 @@ ui = {
 
 local command_spec
 local real_require = require
-require = function(name)
-  if name == "command" then return {
+require = plugin_require.test_env(nil, {
+  command = {
     register = function(spec) command_spec = spec; return 1 end,
     unregister = function() end,
-  } end
-  return real_require(name)
-end
+  },
+})
 
 local printed = {}
 local real_print = print
@@ -123,7 +123,7 @@ print = function(...)
 end
 
 package.loaded.mapview = nil
-local mapview = require("mapview")
+local mapview = real_require("mapview")
 mapview.on_load()
 print = real_print
 
@@ -208,9 +208,22 @@ store_rooms[#store_rooms] = nil
 
 version = version + 1
 store_rooms[#store_rooms + 1] = { id = 16, ext_id = "6", name = "West",
-  area = "Town", x = -1, y = 0, z = 0, flags = 0, exits = {} }
-render()
+  area = "Town", x = -1, y = 0, z = 0, flags = -4, exits = {} }
+lines = render()
+raw = joined_raw(lines)
 check("mapper write version invalidates overlay cache", query_calls == 4, query_calls)
+check("negative flags are treated as not virtual", raw:find(known_sgr, 1, true) ~= nil,
+  joined_plain(lines))
+store_rooms[#store_rooms] = nil
+
+version = version + 1
+store_rooms[#store_rooms + 1] = { id = 16, ext_id = "6", name = "West",
+  area = "Town", x = -1, y = 0, z = 0, flags = "invalid", exits = {} }
+lines = render()
+raw = joined_raw(lines)
+check("non-number flags are treated as not virtual", raw:find(known_sgr, 1, true) ~= nil,
+  joined_plain(lines))
+store_rooms[#store_rooms] = nil
 
 command_spec.handler("known off")
 lines = render()

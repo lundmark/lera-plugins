@@ -1,6 +1,7 @@
 -- /merc rendering. Run from the lera-plugins repo root with LERA_ROOT
 -- pointing at a built Lera checkout.
 package.path = "3scapes/mercenary/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -25,15 +26,12 @@ buffer = {
 -- through require("command"). Intercept it to capture the registered handler.
 local handler
 local real_require = require
-require = function(name)
-  if name == "command" then
-    return {
-      register = function(spec) handler = spec.handler; return 7 end,
-      unregister = function() return true end,
-    }
-  end
-  return real_require(name)
-end
+require = plugin_require.test_env("3scapes/mercenary", {
+  command = {
+    register = function(spec) handler = spec.handler; return 7 end,
+    unregister = function() return true end,
+  },
+})
 
 local protocol = require("protocol")
 local state = require("state")

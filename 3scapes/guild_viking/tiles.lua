@@ -39,18 +39,10 @@ function M.enabled(kind)
   return not opts.get("show_war_ascii")
 end
 
--- Pixel metrics are optional in older hosts/tests. Monospace cells normally
--- have a 1:2 width:height ratio; native GUI dimensions refine that estimate.
+-- Plugins do not receive the composition-level gui API. Lera's monospace
+-- cells use the usual 1:2 width:height ratio, which is also the remote-safe
+-- estimate used when laying image boards out in character cells.
 function M.cell_aspect()
-  if gui and gui.size and ui and ui.size
-      and (not lera.render_pass or lera.render_pass() ~= "remote") then
-    local pw, ph = gui.size()
-    local cols, rows = ui.size()
-    if pw and ph and cols and rows and cols > 0 and rows > 0 then
-      local cw, ch = math.floor(pw / cols), math.floor(ph / rows)
-      if cw > 0 and ch > 0 then return ch / cw end
-    end
-  end
   return 2
 end
 

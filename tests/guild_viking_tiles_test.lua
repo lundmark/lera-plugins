@@ -103,10 +103,7 @@ marked.cell=function(c,r) return {glyph="12",sel=c==0 and r==0} end
 local selected=maplib.geometry(marked,{},12)
 assert(#selected.images==3 and selected.height==mg.height)
 assert(maplib.render(marked,{},12)[1]:find("\27[7m",1,true))
-gui={size=function() return 1000,2000 end}
-ui.size=function() return 100,100 end
 assert(tiles.cell_aspect()==2)
-gui=nil; ui.size=nil
 -- Fit against the actual viewport height after reserving non-map content.
 local panel={
   lines=function(width)

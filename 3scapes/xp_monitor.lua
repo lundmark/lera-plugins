@@ -20,7 +20,7 @@ local save_pending = false
 -- would otherwise capture a nil global instead of it -- clicking [Stats] or
 -- [Kills] raised "attempt to call a nil value" on the old file for that reason.
 local changed
-local function comma(n) local s=tostring(math.floor(n or 0)); repeat s,k=s:gsub("^(%-?%d+)(%d%d%d)", "%1,%2") until k==0; return s end
+local function comma(n) local s,k=tostring(math.floor(n or 0)); repeat s,k=s:gsub("^(%-?%d+)(%d%d%d)", "%1,%2") until k==0; return s end
 local function clock(n) n=math.max(0, math.floor(n or 0)); return string.format("%02d:%02d:%02d", math.floor(n/3600), math.floor(n/60)%60, n%60) end
 local function elapsed() return clock(os.time()-(state.reset_at or 0)) end
 -- eta_secs is the server's own arithmetic (to_next*3600/per_hour), so the two

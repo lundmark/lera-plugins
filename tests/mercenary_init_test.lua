@@ -1,6 +1,7 @@
 -- mercenary lifecycle, auto-use and accessors. Run from the lera-plugins repo
 -- root with LERA_ROOT pointing at a built Lera checkout.
 package.path = "3scapes/mercenary/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -50,15 +51,12 @@ gmcp = {
 -- through require("command"). Intercept it: the registry is not what this suite
 -- is about, and mercenary_command_test.lua already covers the rendering.
 local real_require = require
-require = function(name)
-  if name == "command" then
-    return {
-      register = function() return 7 end,
-      unregister = function() return true end,
-    }
-  end
-  return real_require(name)
-end
+require = plugin_require.test_env("3scapes/mercenary", {
+  command = {
+    register = function() return 7 end,
+    unregister = function() return true end,
+  },
+})
 
 local protocol = require("protocol")
 local state = require("state")

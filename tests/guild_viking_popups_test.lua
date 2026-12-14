@@ -1,6 +1,7 @@
 -- guild_viking popups.lua + /vik popup-routing unit tests. Run from the
 -- lera-plugins repo root with LERA_ROOT pointing at a built Lera checkout.
 package.path = "3scapes/guild_viking/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -137,14 +138,11 @@ package.loaded["wm"] = {
 -- dispatched directly later, same idiom as guild_viking_test.lua.
 local registered_vik = nil
 local real_require = require
-require = function(name)
-  if name == "command" then
-    return { register = function(spec) registered_vik = spec; return 1 end,
-             unregister = function() return true end,
-             get = function() return nil end, list = function() return {} end }
-  end
-  return real_require(name)
-end
+require = plugin_require.test_env("3scapes/guild_viking", {
+  command = { register = function(spec) registered_vik = spec; return 1 end,
+    unregister = function() return true end,
+    get = function() return nil end, list = function() return {} end },
+})
 
 -- =============================================================================
 -- popups.lua: registry / toggle / wrapper mechanics (stubbed wm.popup)

@@ -4,6 +4,7 @@
 -- minimap is a pure renderer over the GMCP Room.Map grid roominfo publishes. It
 -- owns glyph semantics for itself and for mapview.
 package.path = "3scapes/?.lua;generic/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -60,10 +61,7 @@ local command_stub = {
   unregister = function() return true end,
 }
 local real_require = require
-require = function(name)
-  if name == "command" then return command_stub end
-  return real_require(name)
-end
+require = plugin_require.test_env(nil, { command = command_stub })
 
 local mm = require("minimap")
 print = print_real

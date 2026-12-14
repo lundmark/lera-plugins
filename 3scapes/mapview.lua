@@ -11,8 +11,6 @@ M.name = "mapview"
 M.version = "1.0"
 M.priority = 70  -- Run after mapper (60), minimap (15), roominfo (10)
 
-local bit = require("bit")
-
 --------------------------------------------------------------------------------
 -- State
 --------------------------------------------------------------------------------
@@ -360,12 +358,16 @@ local function resolve_virtual_flag()
     local ok, mod = pcall(require, "map")
     if ok and type(mod) == "table" then native = mod end
   end
-  if native then cached_virtual_flag = native.FLAG_VIRTUAL or 1 end
+  if native then
+    local flag = native.FLAG_VIRTUAL
+    cached_virtual_flag = type(flag) == "number" and flag > 0 and flag or 1
+  end
   return cached_virtual_flag or 1
 end
 
 local function has_virtual_flag(flags, flag)
-  return bit.band(tonumber(flags) or 0, flag) ~= 0
+  if type(flags) ~= "number" or flags < 0 then return false end
+  return math.floor(flags / flag) % 2 == 1
 end
 
 -- Pads the MUD grid around @ to the available pane, then overlays native-store

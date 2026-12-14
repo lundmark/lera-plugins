@@ -1,6 +1,7 @@
 -- guild_viking combat.lua unit tests. Run from the lera-plugins repo root
 -- with LERA_ROOT pointing at a built Lera checkout.
 package.path = "3scapes/guild_viking/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -64,13 +65,10 @@ timer = { every = function() return 1 end, remove = function() end }
 alias = { add = function() return 1 end, remove = function() end }
 plugin = { get = function() return nil end }
 local real_require = require
-require = function(name)
-  if name == "command" then
-    return { register = function() return 1 end, unregister = function() return true end,
-             get = function() return nil end, list = function() return {} end }
-  end
-  return real_require(name)
-end
+require = plugin_require.test_env("3scapes/guild_viking", {
+  command = { register = function() return 1 end, unregister = function() return true end,
+    get = function() return nil end, list = function() return {} end },
+})
 
 local S = require("state").S
 local combat = require("combat")
