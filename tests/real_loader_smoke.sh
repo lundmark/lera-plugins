@@ -36,11 +36,15 @@ LUA
 output=$tmp/output.log
 set +e
 HOME=$tmp/home XDG_CONFIG_HOME=$tmp/config LERA_PLUGINS_ROOT=$plugins_root \
-  "$lera_root/build/lera" --headless "$profile" >"$output" 2>&1
+  timeout 60 "$lera_root/build/lera" --headless "$profile" >"$output" 2>&1
 status=$?
 set -e
 cat "$output"
 
+if [ "$status" -eq 124 ]; then
+  printf '%s\n' "real loader smoke timed out after 60 seconds" >&2
+  exit 1
+fi
 if [ "$status" -ne 0 ]; then
   printf 'real loader smoke exited %d\n' "$status" >&2
   exit 1

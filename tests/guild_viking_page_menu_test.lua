@@ -25,7 +25,9 @@ ui = { dirty = function() dirty_count = dirty_count + 1 end }
 local sent = {}
 mud = { send = function(s) sent[#sent + 1] = s end }
 local printed = {}
-buffer = { color_print = function(_, _, s) printed[#printed + 1] = s end }
+buffer = { color_print = function(bg, fg, s)
+  printed[#printed + 1] = { bg = bg, fg = fg, text = s }
+end }
 lera = { render_pass = function() return "local" end }
 
 -- require("menu") is the real contract this feature is built on, but the real
@@ -216,6 +218,36 @@ check("the Auto-Herd toggle row is a page_opts key row, not an action",
   value_of(page_menu.items("stock"), "Auto-Herd (husbandry)"))
 check("the Auto-Herd action row opens the auto-herd menu",
   pick_action("stock", "Auto-Herd settings...") == "aherd")
+
+-- Recent saga output is a runtime path, not exercised while loading the
+-- module. It must use Lera's sandbox buffer API rather than MUSHclient's
+-- ColourNote global, while preserving the original text.
+package.loaded["popups.war_saga"] = {
+  entries = function(cat, limit)
+    check("war saga requests the last 15 entries", limit == 15, limit)
+    if cat == "war" then
+      return { { text = "War deed one" }, { text = "War deed two" } }
+    end
+    return { { text = "Battle deed" } }
+  end,
+}
+printed = {}
+pick_action("war", "Recent war/battle log (15)")
+local expected_saga = {
+  { fg = "FFA500", text = "[Viking] War saga, last 2:" },
+  { fg = "FF8C00", text = "  War deed one" },
+  { fg = "FF8C00", text = "  War deed two" },
+  { fg = "FFA500", text = "[Viking] Battle saga, last 1:" },
+  { fg = "FF8C00", text = "  Battle deed" },
+}
+local saga_ok = #printed == #expected_saga
+for i, expected in ipairs(expected_saga) do
+  local actual = printed[i]
+  saga_ok = saga_ok and actual and actual.bg == nil
+    and actual.fg == expected.fg and actual.text == expected.text
+end
+check("the recent war saga prints identical text with Lera colours", saga_ok,
+  "printed " .. #printed .. " lines")
 
 -- An action row must never touch page_opts or persist.
 saves = 0

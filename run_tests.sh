@@ -58,6 +58,8 @@ wm_module=$lera_root/scripts/default/wm.lua
 plugin_sources=$(find 3scapes generic -type f -name '*.lua' \
   ! -path '3scapes/configs/*' -print | sort)
 "$luajit" tests/plugin_require_policy_test.lua $plugin_sources
+LUA_PATH="$lera_root/external/luajit/src/?.lua;;" \
+  "$luajit" tests/plugin_global_policy_test.lua "$luajit" $plugin_sources
 
 LERA_ROOT=$lera_root "$luajit" tests/session_buttons_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/input_shortcuts_test.lua
@@ -67,6 +69,7 @@ LERA_ROOT=$lera_root "$luajit" tests/chat_recording_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/push_notify_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/combat_notify_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/xp_monitor_test.lua
+LERA_ROOT=$lera_root "$luajit" tests/damage_tracker_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/professions_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/deadmans_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/kill_trigger_test.lua

@@ -48,9 +48,11 @@ mud = {
 -- were registered, so the cases can assert on both.
 local pushed = {}
 local push_channels = {}
+local push_channel_counts = {}
 local push_sink = {
   register_channel = function(name, opts)
     push_channels[name] = opts or {}
+    push_channel_counts[name] = (push_channel_counts[name] or 0) + 1
   end,
   notify = function(channel, text)
     pushed[#pushed + 1] = { channel = channel, text = text }
@@ -173,6 +175,8 @@ check("saved_config_is_untouched", saves == 0 and stored_data == initial_data
 -- Reload starts a fresh idle period with the same fixed thresholds.
 local BASE = 100000
 now = BASE
+push_channels = {}
+push_channel_counts = {}
 print = capture_print
 dm.on_load()
 dm.on_setup()
@@ -180,6 +184,13 @@ print = real_print
 
 check("push_registers_both_channels",
       push_channels.deadman_warning ~= nil and push_channels.deadman_triggered ~= nil)
+check("push_channels_register_once_for_the_same_plugin",
+      push_channel_counts.deadman_warning == 1
+      and push_channel_counts.deadman_triggered == 1,
+      tostring(push_channel_counts.deadman_warning) .. "/"
+        .. tostring(push_channel_counts.deadman_triggered))
+check("push_notify_cache_does_not_create_a_plugin_global",
+      rawget(_G, "pushn") == nil, tostring(rawget(_G, "pushn")))
 -- Both HIGH, like push_notify's own disconnect alert: normal priority is
 -- subject to quiet hours, which is precisely when an unattended client idles
 -- out and you most need to be told.
@@ -188,6 +199,24 @@ check("push_both_channels_are_high_priority",
       and push_channels.deadman_triggered and push_channels.deadman_triggered.priority == 1,
       (push_channels.deadman_warning and push_channels.deadman_warning.priority)
         .. "/" .. (push_channels.deadman_triggered and push_channels.deadman_triggered.priority))
+
+local replacement_channels, replacement_counts = {}, {}
+local replacement_sink = {
+  register_channel = function(name, opts)
+    replacement_channels[name] = opts or {}
+    replacement_counts[name] = (replacement_counts[name] or 0) + 1
+  end,
+  notify = push_sink.notify,
+}
+push_sink = replacement_sink
+dm.on_setup()
+dm.on_setup()
+check("push_notify_reload_re_registers_each_channel_once",
+      replacement_counts.deadman_warning == 1
+      and replacement_counts.deadman_triggered == 1,
+      tostring(replacement_counts.deadman_warning) .. "/"
+        .. tostring(replacement_counts.deadman_triggered))
+push_channels = replacement_channels
 
 local function idle_for(seconds)
   now = BASE + seconds

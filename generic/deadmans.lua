@@ -29,6 +29,8 @@ do
   if ok then command = mod end
 end
 
+local pushn                 -- push_notify consumer, resolved late (see below)
+
 -- Resolve again at delivery rather than caching once: push_notify may load
 -- after this plugin, or be reloaded under it. Channels default to disabled, so
 -- both of these are opt-in via '/pushn toggle'.
@@ -53,7 +55,6 @@ local last_user_input = 0  -- Timestamp of last user input
 local blocked_count = 0     -- Number of sends blocked this session
 local update_timer = nil    -- Timer for updating the display
 local command_id = nil      -- Registered command ID for cleanup
-local pushn                 -- push_notify consumer, resolved late (see below)
 local push_stage = nil      -- nil | "warning" | "blocked": what was last pushed
 local push_last = 0         -- when that push went out
 

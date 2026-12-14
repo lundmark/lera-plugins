@@ -274,15 +274,17 @@ local function dispatch_action(action)
     for _, cat in ipairs({ "war", "battle" }) do
       local rows = sg.entries(cat, 15)
       if #rows > 0 then
-        ColourNote("orange", "", "[Viking] " .. (cat == "war" and "War" or "Battle")
+        buffer.color_print(nil, "FFA500", "[Viking] " .. (cat == "war" and "War" or "Battle")
           .. " saga, last " .. #rows .. ":")
         for _, r in ipairs(rows) do
-          ColourNote("darkorange", "", "  " .. (r.text or ""))
+          buffer.color_print(nil, "FF8C00", "  " .. (r.text or ""))
         end
         n = n + #rows
       end
     end
-    if n == 0 then ColourNote("orange", "", "[Viking] No deeds recorded yet.") end
+    if n == 0 then
+      buffer.color_print(nil, "FFA500", "[Viking] No deeds recorded yet.")
+    end
   elseif action == "war_saga_full" then
     require("popups").toggle("war_saga")
   elseif action == "travel" then

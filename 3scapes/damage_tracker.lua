@@ -3,7 +3,7 @@ M.window_launcher = { label = "Damage Tracker", compact_label = "Damage", order 
 local command=require("command")
 local state={mode="hits",omit=false,recent={},kills={},total=0,rounds=0,current=nil,current_damage=0,current_rounds=0,current_at=0}
 local trigger_id, command_id, kill_listener, popup_open
-local function comma(n) local s=tostring(math.floor(n or 0)); repeat s,k=s:gsub("^(%-?%d+)(%d%d%d)","%1,%2") until k==0; return s end
+local function comma(n) local s,k=tostring(math.floor(n or 0)); repeat s,k=s:gsub("^(%-?%d+)(%d%d%d)","%1,%2") until k==0; return s end
 local function save() store.set(state); store.save() end
 local function redraw() if popup_open then ui.dirty() end; save() end
 local function rebuild()
