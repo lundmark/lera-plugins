@@ -76,10 +76,61 @@ function M.eligibility(recipe, tier, required, skill)
   end
 end
 
-function M.actions(s, recipe, queue, tier, required)
-  if not M.is_recipe(recipe) then return nil, "" end
+-- What storage lacks for one craft of `inputs`, sorted: "1x Bone Lattice",
+-- and for an "A or B" input no option can cover, "2x Spirit Thread or
+-- Aether Pearl". Single-option inputs claim their stock first; each "or"
+-- input then takes the first option with enough left over.
+function M.missing_inputs(inputs, stock)
+  if recipe_inputs.has_stock(inputs, stock) then return {} end
+  local missing, needed, names = {}, {}, {}
+  for _, input in ipairs(inputs) do
+    local options = input.names or { input.name }
+    if #options == 1 then
+      local key = options[1]:lower()
+      needed[key], names[key] = (needed[key] or 0) + input.qty, options[1]
+    end
+  end
+  for key, qty in pairs(needed) do
+    local short = qty - (stock[key] or 0)
+    if short > 0 then missing[#missing + 1] = short .. "x " .. names[key] end
+  end
+  for _, input in ipairs(inputs) do
+    local options = input.names or { input.name }
+    if #options > 1 then
+      local covered = false
+      for _, name in ipairs(options) do
+        local key = name:lower()
+        if (needed[key] or 0) + input.qty <= (stock[key] or 0) then
+          needed[key], covered = (needed[key] or 0) + input.qty, true
+          break
+        end
+      end
+      if not covered then missing[#missing + 1] = input.qty .. "x " .. table.concat(options, " or ") end
+    end
+  end
+  table.sort(missing)
+  return missing
+end
+
+function M.recipe_hover(recipe, stock, blocked)
+  local details = {}
+  if recipe.materials and recipe.materials ~= "" then
+    details[#details + 1] = "Per craft: " .. recipe.materials .. "."
+    local inputs = recipe_inputs.parse(recipe.materials)
+    if inputs and stock then
+      local missing = M.missing_inputs(inputs, stock)
+      if #missing > 0 then details[#details + 1] = "Missing from storage: " .. table.concat(missing, ", ") end
+    end
+  end
+  if blocked and blocked ~= "" then details[#details + 1] = blocked .. "." end
+  if #details > 0 then return table.concat(details, "\n") end
+end
+
+function M.actions(s, recipe, queue, tier, required, stock)
+  if not M.is_recipe(recipe) then return { hover = M.recipe_hover(recipe, stock) }, "" end
   local note = M.eligibility(recipe, tier, required, s.skills[recipe.skill])
-  if note then return nil, note end
+  local buttons = { hover = M.recipe_hover(recipe, stock, note) }
+  if note then return buttons, note end
 
   local building = pagelib.command_arg(recipe.building)
   local name = pagelib.command_arg(recipe.name)
@@ -87,18 +138,21 @@ function M.actions(s, recipe, queue, tier, required)
   local args = building .. " " .. name
   local command = "cmake " .. args
   local room = free_slots(s, queue)
-  local buttons = {}
   local single = room > 0 and (command .. " 1") or nil
   local auto = "cmake auto repeat " .. args
   if room > 0 then
-    buttons[#buttons + 1] = { label = "Queue 1", command = single, allow_repeat = true }
+    buttons[#buttons + 1] = { label = "Queue 1", command = single, allow_repeat = true,
+      hover = "Adds one item to the queue. The station spends the ingredients when work starts." }
   end
   if room > 1 then
     buttons[#buttons + 1] = { label = "More",
+      hover = "Choose how many to queue and preview the total ingredients and base time.",
       menu = function() return batch_menu(command, recipe, room) end }
   end
   if s.automation then
-    buttons[#buttons + 1] = { label = "Repeat", menu = function()
+    buttons[#buttons + 1] = { label = "Repeat",
+      hover = "Set this station's background recipe. Manual jobs go first and the material reserve applies.",
+      menu = function()
       local items = {}
       repeat_options(items, s, recipe, building, auto)
       return { title = recipe.name, items = items }

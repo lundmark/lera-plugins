@@ -7,8 +7,57 @@ local state = require("state")
 
 local C = pagelib.C
 local M = {}
-local REALMS = { "Chaos", "Fantasy", "Science", "Global" }
+local REALMS = { "Chaos", "Fantasy", "Science", "Global", "Other" }
 local LEGACY_MAX_TIER = 5
+
+local function type_heading(rows, kind, previous)
+  if kind == previous then return end
+  local label = pagelib.building_type_label(kind, true) or "Other"
+  rows[#rows + 1] = { C.yellow .. label .. pagelib.RESET }
+end
+
+local TIER_EFFECTS = {
+  extractor = "Extracts raw materials. Higher tiers run faster when the gathering skill qualifies.",
+  transmuter = "Converts refined materials into essence. Tiers 1–3 unlock one essence grade each.",
+  enchanting = "Applies enchantments. Higher station tiers qualify for higher-tier recipes.",
+  masterwork = "Upgrades crafted items into masterworks. The station tier must meet the recipe's requirements.",
+  producer = "Makes finished items. Higher tiers unlock recipes and raise the speed and quality ceilings.",
+}
+
+local function building_hover(s, name, plan, current, target)
+  local help = s.building_help[name] or {}
+  local body = s.building_reference[name:lower():gsub(" ", "_")] or help.description
+  local lines = { name }
+  if body and body ~= "" then lines[1] = body end
+  local tier = target or (current or 0) + 1
+  if name == "Logistics Depot" then
+    lines[#lines + 1] = "Each tier adds 150 base storage slots per material."
+  elseif name == "Soul Well" then
+    lines[#lines + 1] = "Each tier adds 50 soul capacity and unlocks the matching soul grade."
+  elseif help.kind == "refinery" then
+    local unlocked = {}
+    for _, row in ipairs(s.refineries) do
+      if row.building == name and row.tier > 2 * (tier - 1) and row.tier <= 2 * tier then
+        unlocked[#unlocked + 1] = row.material .. (row.min_rank and (" (R" .. row.min_rank .. ")") or "")
+      end
+    end
+    lines[#lines + 1] = tier <= 5 and ("Tier " .. tier .. " opens stages " .. (tier * 2 - 1)
+      .. "–" .. (tier * 2) .. (#unlocked > 0 and (" | " .. table.concat(unlocked, ", ")) or ""))
+      or "Refines raw materials through stages 1–10."
+  elseif TIER_EFFECTS[help.kind] then
+    lines[#lines + 1] = TIER_EFFECTS[help.kind]
+  end
+  local quote = s.upgrade_tiers[tier]
+  if tier == 1 and plan then
+    lines[#lines + 1] = "Tier 1 | " .. pagelib.fmt_num(plan.cost) .. " " .. plan.token
+      .. " | " .. math.ceil(plan.duration / 60) .. "m"
+  elseif quote and plan then
+    lines[#lines + 1] = "Tier " .. tier .. " | " .. pagelib.fmt_num(quote.cost)
+      .. " T" .. tier .. " tokens " .. (plan.realm == "Global" and "per realm" or "in " .. plan.realm)
+      .. " | " .. math.ceil(quote.duration / 60) .. "m"
+  end
+  return table.concat(lines, "\n")
+end
 
 local function tier_color(t)
   if t >= 5 then return C.bright_green end
@@ -80,16 +129,22 @@ local function add_unbuilt(lines, actions, width, s, entries)
   local heading = false
   for _, realm in ipairs(REALMS) do
     local plans = groups[realm]
-    if #plans > 0 then
+    if plans and #plans > 0 then
       if not heading then
         lines[#lines + 1] = ""
         lines[#lines + 1] = pagelib.header(width, "Unbuilt Buildings")
         heading = true
       end
-      table.sort(plans, function(a, b) return a.name < b.name end)
+      table.sort(plans, function(a, b)
+        return pagelib.building_type_less(s.building_types, a.name, b.name)
+      end)
       lines[#lines + 1] = pagelib.header(width, realm, pagelib.REALM_COLOR[realm])
       local rows, buttons = {}, {}
+      local last_type
       for _, plan in ipairs(plans) do
+        local kind = s.building_types[plan.name]
+        type_heading(rows, kind, last_type)
+        last_type = kind
         local blocker = plan_blocker(plan, entries, s.skills)
         local cost = pagelib.fmt_num(plan.cost) .. " " .. plan.token
         local duration = duration_text(plan.duration)
@@ -98,10 +153,13 @@ local function add_unbuilt(lines, actions, width, s, entries)
         rows[#rows + 1] = { label, cost, duration, blocker or "Available", "" }
         if menu then
           buttons[#rows] = {
-            { label = blocker and "Details" or "Build", menu = menu },
+            { label = blocker and "Details" or "Build", menu = menu,
+              hover = blocker or "Review the token cost and requirements before confirming construction." },
             primary = { key = plan.name, menu = menu, left_menu = true },
           }
         end
+        buttons[#rows] = buttons[#rows] or {}
+        buttons[#rows].hover = building_hover(s, plan.name, plan)
       end
       pagelib.add_table(lines, width, {
         { title = "Building", w = "*" }, { title = "T1 cost", w = 16 }, { title = "Build time", w = 10 },
@@ -134,11 +192,18 @@ function M.lines(width)
   for _, b in ipairs(s.buildings) do entry(b.name or "?").tier = b.tier end
   for _, b in ipairs(s.pending_builds) do entry(b.building or "?").pending = b.tier end
   for _, b in ipairs(s.builds) do entry(b.building or "?").build = b end
-  table.sort(names)
+  table.sort(names, function(a, b) return pagelib.building_type_less(s.building_types, a, b) end)
 
-  local rows, buttons, plans = {}, {}, {}
+  local plans, groups, buttons, last_types = {}, {}, {}, {}
+  for _, realm in ipairs(REALMS) do groups[realm], buttons[realm] = {}, {} end
   for _, plan in ipairs(s.build_plans) do plans[plan.name] = plan end
   for _, name in ipairs(names) do
+    local plan = plans[name]
+    local realm = (plan and groups[plan.realm]) and plan.realm or "Other"
+    local rows = groups[realm]
+    local kind = s.building_types[name]
+    type_heading(rows, kind, last_types[realm])
+    last_types[realm] = kind
     local b = entries[name]
     local current = b.tier and (tier_color(b.tier) .. "T" .. b.tier .. pagelib.RESET) or "-"
     local target = b.build and b.build.tier or b.pending
@@ -147,14 +212,22 @@ function M.lines(width)
     local button = upgrade_action(name, b, plans, s.upgrade_tiers)
     local label = button and C.bright_cyan .. name .. pagelib.RESET or name
     rows[#rows + 1] = { label, current, target and ("T" .. target) or "-", status, timer, "" }
-    buttons[#rows] = button
+    local cell = button or {}
+    cell.hover = building_hover(s, name, plans[name], b.tier, target)
+    buttons[realm][#rows] = cell
   end
-  if #rows > 0 then
+  if #names > 0 then
     add(pagelib.header(width, "Buildings"))
-    pagelib.add_table(lines, width, {
-      { title = "Building", w = "*" }, { title = "Tier", w = 6 }, { title = "Target", w = 7 },
-      { title = "Status", w = 20 }, { title = "Completion", w = 25 }, { title = "Action", w = 11 },
-    }, rows, actions, buttons)
+    for _, realm in ipairs(REALMS) do
+      local rows = groups[realm]
+      if #rows > 0 then
+        add(pagelib.header(width, realm, pagelib.REALM_COLOR[realm]))
+        pagelib.add_table(lines, width, {
+          { title = "Building", w = "*" }, { title = "Tier", w = 6 }, { title = "Target", w = 7 },
+          { title = "Status", w = 20 }, { title = "Completion", w = 25 }, { title = "Action", w = 11 },
+        }, rows, actions, buttons[realm])
+      end
+    end
   end
   add_unbuilt(lines, actions, width, s, entries)
 
