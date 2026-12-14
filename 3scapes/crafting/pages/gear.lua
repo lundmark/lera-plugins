@@ -6,6 +6,7 @@ local C = pagelib.C
 local M = {}
 local session, selection
 local REALMS = { "chaos", "fantasy", "science" }
+local REFRESH_AFTER = 15 -- seconds
 local RECIPE_BIT = { chaos = 1, fantasy = 2, science = 4 }
 
 local function current()
@@ -24,11 +25,11 @@ local function refresh()
   mud.send("cgear gmcp")
 end
 
+-- Shared by both gear tabs: what is carried changes without the server saying
+-- so, so fetch it again when the last fetch is old.
 local function open()
-  local s, sel = current()
-  if not s.gear and (not sel.refreshed or lera.time() - sel.refreshed > 15) then
-    refresh()
-  end
+  local _, sel = current()
+  if not sel.refreshed or lera.time() - sel.refreshed > REFRESH_AFTER then refresh() end
 end
 
 local function item_id(value)
@@ -189,10 +190,7 @@ local function enchant_row(recipe, known)
   return row
 end
 
-M.enchant = { open = function()
-  local _, sel = current()
-  if not sel.refreshed or lera.time() - sel.refreshed > 15 then refresh() end
-end }
+M.enchant = { open = open }
 
 function M.enchant.lines(width)
   width = pagelib.page_width(width)

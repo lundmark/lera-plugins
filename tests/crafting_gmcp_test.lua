@@ -552,14 +552,16 @@ state.apply("State", { materials = {
 } })
 local inventory = require("pages.inventory")
 local C, reset = pagelib.C, pagelib.RESET
+-- The separators between labels take the row's stripe colour.
 for _, width in ipairs({ 48, 106 }) do
   local lines = inventory.lines(width)
   local body = table.concat(lines, "\n")
   assert(body:find(C.white .. "Raw" .. reset, 1, true))
   assert(body:find(C.bright_green .. "Refined" .. reset, 1, true))
   assert(body:find(C.magenta .. "Special" .. reset, 1, true))
-  assert(body:find(C.yellow .. "crude" .. reset .. ", " .. C.dim .. "poor" .. reset, 1, true))
-  assert(body:find("2 " .. C.bright_green .. "good" .. reset .. ", " .. C.bright_cyan .. "superior" .. reset, 1, true))
+  assert(body:find(C.yellow .. "crude" .. reset .. C.bright_white .. ", " .. C.dim .. "poor" .. reset, 1, true))
+  assert(body:find("2 " .. C.bright_green .. "good" .. reset .. C.gray .. ", "
+    .. C.bright_cyan .. "superior" .. reset, 1, true))
   assert(body:find(C.magenta .. "legendary" .. reset, 1, true))
 end
 -- The quality line belongs to its material: the next material takes the

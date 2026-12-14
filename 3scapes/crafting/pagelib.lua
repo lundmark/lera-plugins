@@ -79,10 +79,12 @@ function pagelib.recipe_rank_less(a, b)
   return (a.id or "") < (b.id or "")
 end
 
+-- A cell in its row's stripe color. Colors the cell sets itself win; whatever
+-- follows a reset inside it goes back to the stripe.
 local function table_cell(value, color)
   local text = tostring(value or "")
-  if not color or text == "" or text:find("\27", 1, true) then return text end
-  return color .. text .. pagelib.RESET
+  if not color or text == "" then return text end
+  return color .. text:gsub("\27%[0?m", pagelib.RESET .. color) .. pagelib.RESET
 end
 
 -- Strip SGR escapes and measure what's left. Simpler than the trunc walker
@@ -265,6 +267,16 @@ function pagelib.kv(width, label, value, value_color)
   return pagelib.trunc(raw, width)
 end
 
+-- The width of the "*" column of `cols`: what the fixed ones and the single
+-- spaces between columns leave of `width`.
+function pagelib.flexible_width(width, cols)
+  local left = width - math.max(0, #cols - 1)
+  for _, col in ipairs(cols) do
+    if col.w ~= "*" then left = left - col.w end
+  end
+  return math.max(0, left)
+end
+
 -- cols: array of { title = string, w = number | "*" } -- exactly one "*"
 -- column takes the leftover width. Returns the formatted rows and the
 -- resolved cell widths for hit-testing. Each input row is an array of cell
@@ -281,8 +293,7 @@ function pagelib.columns(width, cols, rows)
   end
   local sep_total = n > 0 and (n - 1) or 0
   local widths = {}
-  local leftover = width - fixed_total - sep_total
-  if leftover < 0 then leftover = 0 end
+  local leftover = pagelib.flexible_width(width, cols)
   for i, c in ipairs(cols) do
     widths[i] = (star_idx == i) and leftover or c.w
   end

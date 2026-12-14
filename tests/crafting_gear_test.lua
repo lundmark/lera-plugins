@@ -1,5 +1,6 @@
 package.path = "3scapes/crafting/?.lua;" .. package.path
-lera = { time = function() return 1000 end }
+local now = 1000
+lera = { time = function() return now end }
 local sent = {}
 mud = { send = function(command) sent[#sent + 1] = command end }
 
@@ -110,4 +111,31 @@ pagelib.add_table(compact, 24, {
 assert(compact[2]:find(C.bright_white .. "First", 1, true))
 assert(compact[4]:find(C.green .. "Ready", 1, true))
 assert(compact[5]:find(C.gray .. "Second", 1, true))
+
+-- A cell with colours of its own keeps them, and the rest of it is striped.
+local mixed = {}
+pagelib.add_table(mixed, 60, { { title = "Item", w = "*" }, { title = "State", w = 20 } }, {
+  { "First", "2x " .. C.green .. "good" .. pagelib.RESET .. ", 1x" },
+  { "Second", "2x " .. C.green .. "good" .. pagelib.RESET .. ", 1x" },
+})
+assert(mixed[2]:find(C.bright_white .. "2x " .. C.green .. "good" .. pagelib.RESET
+  .. C.bright_white .. ", 1x", 1, true), "plain parts take the first stripe")
+assert(mixed[3]:find(C.gray .. "2x " .. C.green .. "good" .. pagelib.RESET
+  .. C.gray .. ", 1x", 1, true), "and the second")
+
+-- Both gear tabs fetch the gear again once it is old, and only then.
+for _, page in ipairs({ gear.masterwork, gear.enchant }) do
+  now = now + 10
+  local count = #sent
+  page.open()
+  assert(#sent == count, "gear fetched a moment ago is kept")
+  now = now + 20
+  page.open()
+  assert(#sent == count + 1 and sent[#sent] == "cgear gmcp", "old gear is fetched again")
+  now = now - 10
+end
+
+-- The width of the one column that takes what the others leave.
+assert(pagelib.flexible_width(80, { { w = "*" }, { w = 9 }, { w = 12 } }) == 57)
+assert(pagelib.flexible_width(10, { { w = "*" }, { w = 9 }, { w = 12 } }) == 0)
 print("Crafting gear previews, exact item selection and material grade totals: PASS")

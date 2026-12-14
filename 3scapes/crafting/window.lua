@@ -77,6 +77,8 @@ function window.set_page(key)
   if not pages_by_key[key] then return false end
   if key ~= current_key then
     countdown_pending = false
+    -- A page's open() may send a command: the gear tabs fetch what is carried
+    -- (at most every 15 seconds), also when opened through /craft <page>.
     local open = pages_by_key[key].mod.open
     if open then open() end
   end
