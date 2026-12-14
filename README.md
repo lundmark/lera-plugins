@@ -546,8 +546,8 @@ events or payloads for a plugin to consume.
 | `guild_druid` | `/dauto`, `/resetgxp` | Druid guild utilities |
 | `guild_viking` | `/vik`, `resetvikxp` | Vikings guild: guild state over MIP and GMCP (`Guild.Settlement` keys only so far; see guild sources below), a 12-page tab-bar pane (`/vik <page>` or `/vik page <key>`), popup board overlays (`/vik map\|sea\|voyage\|cityplan\|war`), detached-page parity (`/vik pop <page>`), map pathfinding with point-of-interest travel and mission/errand dispatch (always available, no setting), and three client-side automations (auto-trade, auto-raid, auto-voyage; see below), which ship off by default |
 | `kill_trigger` | `/killers` | Combat automation triggers |
-| `mapper` | `/map` | Room graph from GMCP Room.Info, waypoints, name search |
-| `mapview` | `/mapview` | Visual map display |
+| `mapper` | `/map` | Incremental native room graph from GMCP Room.Info, waypoints, name search |
+| `mapview` | `/mapview` | MUD minimap plus stored known-room overlay |
 | `mercenary` | *(none)* | Mercenary management |
 | `minimap` | `/minimap` | Compact minimap overlay |
 | `player_stats` | *(none)* | Player statistics tracking |
@@ -698,6 +698,94 @@ when no known steps remain. It does not advance or wrap the route, and does
 not predict directions for dynamic Chaos Sea exploration. Known loaded steps
 can still be shown without map data. Lua plugin changes need no deploy/rebuild;
 reload the affected plugins in an already-running session.
+
+### Native mapper store and known-room overlay
+
+With a Lera build that includes the merged native `map` module and async writer
+([lundmark/lera#140](https://github.com/lundmark/lera/pull/140),
+[lundmark/lera#141](https://github.com/lundmark/lera/pull/141)), `mapper` batches
+owned GMCP Room.Info changes into the ordered writer queue. A successful call
+means accepted, not yet durable; mapper polls `map.last_error()` once per room
+snapshot and never blocks a room handler with `map.flush()`. Clean Lera session
+shutdown drains accepted writes. GMCP room numbers are string external IDs, so
+rooms and exits survive plugin reloads. Waypoints, virtual-room flags and
+`/map clear confirm` use the same store.
+
+Mapper owns only rooms it created or imported. For those rooms the MUD exit set
+is authoritative, including removal of any stored exit the current snapshot no
+longer lists. On every visit to an existing room, mapper makes one constant-cost
+live `get_room()` read so another writer's exit or ownership change cannot be
+hidden by its cache. The cache then skips unchanged field, position and exit
+writes; `last_seen` normally changes on a later re-entry, so that re-entry still
+upserts the timestamp. Shared-store rooms without mapper/legacy ownership
+metadata are read into the working view when enumerable, but mapper never
+changes their fields, timestamps, positions, or exits. Changed native writes
+are grouped with `map.batch()`. Area rooms come from `areas()/area_rooms()`;
+every mapper-owned
+area-less room is recovered exhaustively through the persisted external-ID
+ownership index because `map.find()` has no cursor and caps results at 500.
+
+On the first load, the plugin asks the native module to import the old
+`mapper.json`/mapper plugin store. The import is idempotent, its completion is
+recorded as map metadata, and the old data is never deleted. On an older Lera
+build without the module, mapper silently keeps the previous mapper.json
+behavior; `/map stats` and `/mapview debug` report that fallback explicitly.
+Once the native store is active, `mapper.json` is no longer updated. Downgrading
+to a build without the module therefore exposes only the older data left in
+that file, not rooms or edits recorded since migration.
+
+Generated virtual-room areas normally map like any other area when Room.Info
+provides a unique ID. `Room.Info.no_explorer` is an integer `0` or `1` and is
+authoritative for that frame: only `1` means unmappable (`true` is also accepted
+defensively); `0`, `false`, `nil`, strings, and other values do not flag the
+room. Dark, blind, and fallback frames with `num = 0` and `no_explorer = 0` are
+therefore not VR evidence. A missing field identifies an old server, so
+client-side shared-ID detection remains as a deliberately best-effort fallback.
+A present non-VR value is authoritative over a stale client learn: mapper
+unlearns the ID, restores its preserved room and neighbour connections, and
+maps that same frame normally. A missing field continues to use the learned set
+and old-server fallback.
+A Room.Info name or ID change is observed as a move; mapper requires two
+consecutive changed move observations for the same ID, and every listed exit on
+both frames must resolve to that ID (no zero or different destination). An
+identical same-room refresh is neutral: it provides no evidence but does not
+reset evidence from actual moves. One in-place light/dark rename cannot learn an
+ID. Same-name generated rooms are not detected, even if their exits differ,
+because roominfo reports no move in those cases.
+
+Learned IDs are scoped by normalized autologin username. Lera exposes only the
+profile identifier and 3s sends no character-name GMCP package, so a manual
+login with no configured autologin uses the explicit `unknown-character`
+fallback; `/map vr` prints a one-time hint. Native sets are stored under
+`plugin.mapper.shared_id_rooms.<encoded-character-key>`; the old profile-wide
+key migrates lazily to the first non-unknown character, never to the temporary
+fallback key. Legacy mode stores the same per-character table in `mapper.json`
+and follows the same lazy migration rule.
+
+Learning only marks and suppresses an ID: its stored owned row and inbound exits
+remain intact, while the room is excluded from mapper's working graph, overlay,
+positioning and pathing. `/map vr forget <id>` unlearns it and restores that
+data. Destructive cleanup requires `/map vr purge <id> confirm`, which removes
+only mapper-owned data, or `Room.Info.no_explorer == 1` (with boolean `true`
+accepted defensively). The authoritative field deletes owned target/inbound
+data when present and is never persisted into the learned set or shown by
+`/map vr`. Purge removes the owned row and its owned inbound exits immediately,
+but it is not a permanent ban: revisiting a neighbour can re-add an exit to the
+purged external ID because that is what the MUD reports. Leave the ID in its
+learned `/map vr` suppression state if it must remain excluded from the working
+graph. Foreign rows and exits remain untouched. The case-insensitive Chaos Sea
+name ignore remains a separate rule. Use `/map vr help` for the concise
+in-client summary.
+
+`mapview` uses a muted teal room glyph and a dimmer teal corridor glyph for
+rooms and connecting exits that are known in the store but absent from the
+MUD's current Room.Map grid. With the store active the expanded grid is centred
+on `@`. It queries only rooms connected to the current room, then filters them
+to the current area (or no area when both rooms have none), floor and viewport;
+it never overwrites a MUD-provided cell. Use `/mapview known off` to hide the
+overlay and `/mapview known on` to restore it. The setting defaults to on, is
+saved with the other mapview settings, appears in `/mapview status`, and is
+described in the `/mapview` legend.
 
 
 ### Chat sources: MIP and GMCP

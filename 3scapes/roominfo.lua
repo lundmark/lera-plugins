@@ -31,6 +31,7 @@ local current = {
   truncated = false, -- Room.Contents reported dropped entries
   entry = false,     -- Last complete contents list was sent for room entry
   timestamp = 0,     -- When the room identity was last updated
+  raw = nil,         -- Last accepted raw Room.Info table
 }
 
 local synced = false          -- has any Room.Info been accepted this session
@@ -180,6 +181,18 @@ local function handle_room_info(data)
   current.room_id = (num > 0) and num or nil
   current.area = data.area and tostring(data.area) or nil
   current.timestamp = lera.time()
+  current.raw = {}
+  for key, value in pairs(data) do
+    if type(value) == "table" then
+      local nested = {}
+      for nested_key, nested_value in pairs(value) do
+        nested[nested_key] = nested_value
+      end
+      current.raw[key] = nested
+    else
+      current.raw[key] = value
+    end
+  end
 
   current.exits = {}
   current.exit_dest = {}
@@ -541,6 +554,21 @@ end
 
 -- Get all current room info as a table
 function M.info()
+  local raw
+  if current.raw then
+    raw = {}
+    for key, value in pairs(current.raw) do
+      if type(value) == "table" then
+        local nested = {}
+        for nested_key, nested_value in pairs(value) do
+          nested[nested_key] = nested_value
+        end
+        raw[key] = nested
+      else
+        raw[key] = value
+      end
+    end
+  end
   return {
     room = current.room,
     room_id = current.room_id,
@@ -555,6 +583,7 @@ function M.info()
     truncated = current.truncated,
     entry = current.entry,
     timestamp = current.timestamp,
+    raw = raw,
   }
 end
 

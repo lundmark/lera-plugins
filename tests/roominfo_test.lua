@@ -72,12 +72,15 @@ deliver("Room.Info", {
   name = "A dusty crossroads",
   area = "Midgaard",
   exits = { north = 4232, south = 4230, ["northeast"] = 0 },
+  no_explorer = true,
 })
 
 check("room name set", ri.room() == "A dusty crossroads", ri.room())
 check("room id set", ri.room_id() == 4231, ri.room_id())
 check("area set", ri.area() == "Midgaard", ri.area())
 check("is_synced true after Room.Info", ri.is_synced() == true)
+check("raw Room.Info fields are exposed to consumers",
+  ri.info().raw and ri.info().raw.no_explorer == true)
 
 -- Kills: exits emitted in pairs() order, which is undefined in LuaJIT and makes
 -- both the rendered exit list and every downstream test non-deterministic.
@@ -325,31 +328,33 @@ check("duplicate short direction appears once (reversed)",
 check("resolved destination survives the duplicate (reversed)",
   ri.exit_destinations().n == 4302, tostring(ri.exit_destinations().n))
 
--- ---- id-less rooms (no-explorer virtual rooms) -------------------------------
--- Every Chaos Sea room reports num 0: room/room.c takes room_id from
--- query_unique_id(), which is only ever set from explorer_d::add_explored(),
--- and the maze room template calls set_no_explorer(1). The frame's name, area
--- and exits are still good and are the only room data that area ever provides.
+-- ---- id-less room snapshots --------------------------------------------------
+-- num 0 is the mudlib's fallback when a frame has no usable room identity.
+-- Dark, blind and other fallback snapshots explicitly carry no_explorer = 0;
+-- their name, area and exits remain useful and the raw integer must survive.
 deliver("Room.Info", {
   num = 0,
-  name = "Layer one of the Sea of Chaos",
+  name = "Darkness",
   area = "Unknown",
   exits = { out = 266, s = 0, w = 0, e = 0 },
+  no_explorer = 0,
 })
 
 check("id-less frame is accepted",
-  ri.room() == "Layer one of the Sea of Chaos", tostring(ri.room()))
+  ri.room() == "Darkness", tostring(ri.room()))
 check("id-less frame reports no room id",
   ri.room_id() == nil, tostring(ri.room_id()))
 check("id-less frame still carries exits",
   table.concat(ri.exits(), ",") == "e,s,w,out", table.concat(ri.exits(), ","))
 check("id-less frame sets synced", ri.is_synced() == true)
+check("id-less frame preserves integer no_explorer zero",
+  ri.info().raw and ri.info().raw.no_explorer == 0)
 
 -- A negative num is still refused: it is not a real mudlib answer, and
 -- accepting it would mean keying on a value nothing can produce.
 deliver("Room.Info", { num = -1, name = "Nowhere", area = "X", exits = {} })
 check("negative num is still refused",
-  ri.room() == "Layer one of the Sea of Chaos", tostring(ri.room()))
+  ri.room() == "Darkness", tostring(ri.room()))
 
 -- ---- on_room_info ------------------------------------------------------------
 -- "a frame arrived" and "identity changed" are different questions. In the
