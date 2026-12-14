@@ -98,4 +98,39 @@ receive(drop .. " " .. delivered)
 assert(#sent == 5 and sent[5] == "read Ironwood Longbow scroll")
 dispatch("autoread off")
 checkbox_row(false)
+
+-- Every notice below is shown to the player, and nothing is sent for it.
+dispatch("autoread on")
+local before = #sent
+local function last_print() return printed[#printed] end
+
+-- A notice that stops at the scroll's name says nothing of who holds it, so it
+-- is announced but not read, as soon as another line shows that it ended.
+receive(drop)
+assert(not last_print():find("Ironwood Longbow", 1, true), "the rest may still come")
+receive("You deal a crushing blow.")
+assert(last_print():find("Recipe scroll dropped: Ironwood Longbow", 1, true),
+  "a notice without the delivery is still announced")
+receive(delivered)
+assert(#sent == before, "the delivery alone completes nothing")
+
+-- One that ends early does not swallow the next.
+receive(drop)
+receive("Something glints among the remains -- a Silk Robe recipe scroll! " .. delivered)
+assert(printed[#printed]:find("Ironwood Longbow", 1, true), "the first is announced")
+assert(#sent == before + 1 and sent[#sent] == "read Silk Robe scroll", "and the second read")
+
+-- Other wording after the name is announced too.
+receive(drop .. " It is yours.")
+assert(last_print():find("Ironwood Longbow", 1, true) and #sent == before + 1)
+
+-- A name that cannot go into a command is announced without one.
+receive("Something glints among the remains -- a Sword: Ash/Oak recipe scroll! " .. delivered)
+assert(last_print():find("Sword: Ash/Oak", 1, true) and not last_print():find("(read", 1, true))
+assert(#sent == before + 1, "an unusual name is never sent")
+
+-- Saving keeps what else is stored.
+saved.other_setting = 7
+dispatch("autoread off")
+assert(saved.other_setting == 7 and saved.auto_read == false, "keep other saved settings")
 print("crafting_scroll_test: PASS")
