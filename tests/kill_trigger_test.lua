@@ -6,6 +6,7 @@
 -- command with hand-written dispatch now, so these cases cover the index and
 -- text argument checks that regex used to do.
 package.path = "3scapes/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -47,10 +48,7 @@ local command_stub = {
   unregister = function(id) unregistered[#unregistered + 1] = id return true end,
 }
 local real_require = require
-require = function(name)
-  if name == "command" then return command_stub end
-  return real_require(name)
-end
+require = plugin_require.test_env(nil, { command = command_stub })
 
 -- Raw aliases must not come back: the whole surface is /killers now.
 alias = {

@@ -1,4 +1,5 @@
 package.path = "3scapes/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -24,11 +25,11 @@ popup.open = function(window) popup.window = window; popup.opened = true end
 popup.close = function() popup.opened = false; return true end
 popup.is_open = function() return popup.opened end
 local real_require = require
-require = function(name)
-  if name == "command" then return { register = function(spec) registered = spec; handler = spec.handler; return 12 end, unregister = function() return true end } end
-  if name == "wm" then return { popup = popup } end
-  return real_require(name)
-end
+require = plugin_require.test_env(nil, {
+  command = { register = function(spec) registered = spec; handler = spec.handler; return 12 end,
+    unregister = function() return true end },
+  wm = { popup = popup },
+})
 
 local M = require("status_monitor")
 M.on_load()

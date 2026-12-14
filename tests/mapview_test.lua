@@ -4,6 +4,7 @@
 -- These cover the info block mapview draws under the map: the annotated room
 -- name line, the exits line, the speedwalk place line and the contents lines.
 package.path = "3scapes/?.lua;generic/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -111,12 +112,9 @@ local command_stub = {
   unregister = function() return true end,
 }
 local real_require = require
-require = function(name)
-  if name == "command" then return command_stub end
-  return real_require(name)
-end
+require = plugin_require.test_env(nil, { command = command_stub })
 
-local mv = require("mapview")
+local mv = real_require("mapview")
 print = print_real
 
 local function strip(s) return (s:gsub("\027%[[0-9;]*m", "")) end

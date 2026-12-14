@@ -5,6 +5,7 @@
 -- destination room number for every exit, connections no longer have to be
 -- learned by walking a link, and mapping mode is gone.
 package.path = "3scapes/?.lua;generic/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -68,10 +69,7 @@ local command_stub = {
   unregister = function() return true end,
 }
 local real_require = require
-require = function(name)
-  if name == "command" then return command_stub end
-  return real_require(name)
-end
+require = plugin_require.test_env(nil, { command = command_stub })
 
 local mp = require("mapper")
 print = print_real

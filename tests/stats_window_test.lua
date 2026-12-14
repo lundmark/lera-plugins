@@ -1,4 +1,5 @@
 package.path = "3scapes/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -41,10 +42,7 @@ plugin = { get = function(name) return live_plugins[name] end }
 -- stats_window registers a command and may add triggers/timers at load
 local command_stub = { register = function() return 1 end, unregister = function() return true end }
 local real_require = require
-require = function(name)
-  if name == "command" then return command_stub end
-  return real_require(name)
-end
+require = plugin_require.test_env(nil, { command = command_stub })
 trigger = { add = function() return 1 end, remove = function() end }
 timer = { every = function() return 1 end, remove = function() end }
 mip = { on = function() return 1 end, off = function() end }

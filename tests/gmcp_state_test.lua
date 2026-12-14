@@ -5,6 +5,7 @@
 -- it. It owns no layout and writes no files: plugins have no io, so the profile
 -- writes report() where it wants it.
 package.path = "generic/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -58,10 +59,7 @@ local command_stub = {
   unregister = function() return true end,
 }
 local real_require = require
-require = function(name)
-  if name == "command" then return command_stub end
-  return real_require(name)
-end
+require = plugin_require.test_env(nil, { command = command_stub })
 
 local gs = require("gmcp_state")
 

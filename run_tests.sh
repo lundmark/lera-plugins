@@ -55,6 +55,10 @@ wm_module=$lera_root/scripts/default/wm.lua
 [ -x "$luajit" ] || { printf 'missing %s - build lera first\n' "$luajit" >&2; exit 1; }
 [ -r "$wm_module" ] || { printf 'missing %s - cannot load wm\n' "$wm_module" >&2; exit 1; }
 
+plugin_sources=$(find 3scapes generic -type f -name '*.lua' \
+  ! -path '3scapes/configs/*' -print | sort)
+"$luajit" tests/plugin_require_policy_test.lua $plugin_sources
+
 LERA_ROOT=$lera_root "$luajit" tests/session_buttons_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/input_shortcuts_test.lua
 
@@ -146,3 +150,9 @@ LERA_ROOT=$lera_root "$luajit" tests/wizard_pane_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/wizard_lpc_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/wizard_ferry_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/player_stats_test.lua
+
+if [ -x "$lera_root/build/lera" ]; then
+  LERA_ROOT=$lera_root tests/real_loader_smoke.sh
+else
+  printf '%s\n' "SKIP real loader smoke: $lera_root/build/lera is unavailable"
+fi

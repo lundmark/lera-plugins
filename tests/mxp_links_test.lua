@@ -5,6 +5,7 @@
 -- links from recent output lines and opens a popup menu to fire one. It must
 -- never register a keybinding itself (bind.* is outside the plugin sandbox).
 package.path = "generic/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local failures = 0
 local function check(name, ok, detail)
@@ -92,11 +93,7 @@ local command_stub = {
 }
 
 local real_require = require
-require = function(name)
-  if name == "menu" then return menu_stub end
-  if name == "command" then return command_stub end
-  return real_require(name)
-end
+require = plugin_require.test_env(nil, { menu = menu_stub, command = command_stub })
 
 local links = require("mxp_links")
 

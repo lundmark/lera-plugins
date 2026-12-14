@@ -1,5 +1,6 @@
 -- Older Lera builds have no native map module; mapper keeps mapper.json behavior.
 package.path = "tests/?.lua;tests/?/init.lua;3scapes/?.lua;generic/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local fake_map = require("support.fake_map")
 
@@ -28,17 +29,15 @@ ui = { box = function() end, rect = function() return {} end, text = function() 
 local command_spec
 local real_require = require
 local map_require_calls = 0
-require = function(name)
-  if name == "map" then
-    map_require_calls = map_require_calls + 1
-    if type(_G.map) == "table" then return _G.map end
-    error("module 'map' not found")
-  end
-  if name == "command" then return {
+local sandbox_require = plugin_require.test_env(nil, {
+  command = {
     register = function(spec) command_spec = spec; return 1 end,
     unregister = function() end,
-  } end
-  return real_require(name)
+  },
+})
+require = function(name)
+  if name == "map" then map_require_calls = map_require_calls + 1 end
+  return sandbox_require(name)
 end
 
 local output = {}

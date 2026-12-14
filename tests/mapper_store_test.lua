@@ -1,5 +1,6 @@
 -- Native map-store integration tests for the mapper plugin.
 package.path = "tests/?.lua;tests/?/init.lua;3scapes/?.lua;generic/?.lua;" .. package.path
+local plugin_require = dofile("tests/support/plugin_require.lua")
 
 local fake_map = require("support.fake_map")
 local failures = 0
@@ -43,14 +44,7 @@ ui = {
 
 local command_stub = { register = function() return 1 end, unregister = function() end }
 local real_require = require
-require = function(name)
-  if name == "command" then return command_stub end
-  if name == "map" then
-    if type(_G.map) == "table" then return _G.map end
-    error("module 'map' not found")
-  end
-  return real_require(name)
-end
+require = plugin_require.test_env(nil, { command = command_stub })
 
 local function load_mapper(native)
   _G.map = native
