@@ -178,10 +178,11 @@ local function by_id_of(w)
 end
 -- host becomes "A", objective becomes "*", and foe/ally/detach keep their own
 -- server id. A "poi" becomes "P1" once taken and "P*" while it stands -- the
--- pair popups/war_campaign.lua's unit_cell() distinguishes. Only "work" is
--- dropped: nothing draws a cell for it, so there is no id to give it.
-check("every overlay with a cell is consumed; only work is dropped",
-      #wm.units == 4, #wm.units)
+-- pair popups/war_campaign.lua's unit_cell() distinguishes. A "work" becomes
+-- "u", which war_campaign.lua draws as a dugout.
+check("every overlay is consumed, the dugout included", #wm.units == 5, #wm.units)
+check("a work becomes the dugout u", by_id_of(wm).u ~= nil
+      and by_id_of(wm).u.kind == "work" and by_id_of(wm).u.c == 0)
 check("the ally keeps its own id and is not dropped",
       by_id_of(wm).F ~= nil and by_id_of(wm).F.kind == "ally"
       and by_id_of(wm).F.c == 2 and by_id_of(wm).F.r == 1)
