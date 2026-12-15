@@ -503,7 +503,9 @@ end
 -- on the campaign map or in the legend, and Auto-War could not see it either.
 -- An ally keeps its own server id ("F"); a landmark becomes "P1" once taken
 -- and "P*" while it still stands, which is the pair unit_cell() distinguishes.
-local CAMPAIGN_UNIT_ID = { host = "A", objective = "*" }
+-- A "work" (a dugout) becomes "u", which popups/war_campaign.lua collects into
+-- its dugout layer; dropped here, no dugout ever reached the board.
+local CAMPAIGN_UNIT_ID = { host = "A", objective = "*", work = "u" }
 
 -- "A1" -> column 0, row 0. The queue labels are 1-based letters-and-digits;
 -- MIP sent the same strings and the client did this conversion itself.

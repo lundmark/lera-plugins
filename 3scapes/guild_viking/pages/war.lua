@@ -182,7 +182,10 @@ local function campaign_map_lines(add, width, wm)
       elseif u.id == "*" then objective = u
       elseif u.kind == "ally" then ally = u
       elseif u.kind == "detach" then detach[#detach + 1] = u
-      elseif u.kind == "foe" or (u.id and u.id ~= "" and u.id:sub(1, 1) ~= "P") then
+      -- Enemy armies by kind, as autowar.lua's wm_enemies() does: a dugout
+      -- ("u") is not an army. The id test is kept only for a frame with no kind.
+      elseif u.kind == "foe" or (not u.kind and u.id and u.id ~= ""
+             and u.id:sub(1, 1) ~= "P") then
         foes[#foes + 1] = u
       end
     end

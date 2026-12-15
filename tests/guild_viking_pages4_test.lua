@@ -472,6 +472,21 @@ check("war: campaign map upkeep/tile line",
 check("war: campaign map spoils-if-win line",
       camp_stripped:find("Spoils if you win: 500 daler, 20 renown  (2 deeds)", 1, true) ~= nil, camp_stripped)
 
+-- Dugouts arrive as id "u" (handlers/kingdom.lua) and are drawn on the board,
+-- but they are not enemy armies: the legend counts and lists foes by kind.
+S.war_map.units = {
+  { id = "3", kind = "foe", c = 1, r = 1, size = 40, name = "Jorvik levy" },
+  { id = "u", kind = "work", c = 0, r = 0, size = 0 },
+  { id = "u", kind = "work", c = 2, r = 0, size = 0 },
+}
+local camp_legend = strip_ansi(joined(war_page.lines(WIDTH)))
+check("war: dugouts are not counted as enemy armies",
+      camp_legend:find("break all 1 enemy army", 1, true) ~= nil, camp_legend)
+check("war: dugouts get no army row in the legend",
+      camp_legend:find("Enemy Army", 1, true) == nil
+      and camp_legend:find("Jorvik Levy", 1, true) ~= nil, camp_legend)
+S.war_map.units = nil
+
 S.war_map.pending = 1
 local camp_pending = joined(war_page.lines(WIDTH))
 check("war: campaign map hint is 'battle awaits' when pending is set",
