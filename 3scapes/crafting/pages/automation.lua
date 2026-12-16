@@ -1,5 +1,7 @@
 -- Saved server settings and the repeat plan by realm.
 local pagelib = require("pagelib")
+local scrolls = require("scrolls")
+local production = require("production")
 local state = require("state")
 
 local M = {}
@@ -12,9 +14,15 @@ function M.lines(width)
   local lines, actions = { pagelib.header(width, "Crafting Automation") }, {}
   local function add(text) lines[#lines + 1] = pagelib.trunc(text, width) end
 
+  pagelib.action_row(lines, actions, width, {
+    { label = scrolls.auto_read() and "x" or " ",
+      activate = function() scrolls.set_auto_read(not scrolls.auto_read()) end },
+  }, "Auto-read recipe scrolls")
+  add("")
+
   if not plan then
     add("Waiting for automation settings from Craft.Jobs.")
-    return lines
+    return lines, actions
   end
 
   local running, collect = plan.enabled == 1, plan.collect == 1
@@ -52,6 +60,15 @@ function M.lines(width)
     { label = "Refineries", page = "refinery" },
   })
   add("")
+
+  local idle = production.empty_stations(s)
+  if #idle > 0 then
+    add(pagelib.header(width, "Nothing Queued (" .. #idle .. ")"))
+    pagelib.add_table(lines, width, {
+      { title = "Idle building", w = 23 }, { title = "Repeat status", w = "*" },
+    }, idle)
+    add("")
+  end
 
   local groups = { Chaos = {}, Fantasy = {}, Science = {}, Other = {} }
   for _, rule in ipairs(s.repeat_rules) do

@@ -15,8 +15,8 @@ local STATUS = {
   [-3] = { "Needs tokens", C.yellow },
   [-4] = { "Needs tokens", C.yellow },
 }
-local LOCKED = { "Locked", C.dim }
-local UNKNOWN = { "Unknown", C.dim }
+local LOCKED = { "Locked", C.bright_red }
+local UNKNOWN = { "Unknown", C.bright_red }
 
 local function trainable(skill)
   return skill.unlocked == 1 and skill.can_train == 1
@@ -55,7 +55,11 @@ local function next_cost(skill)
   else
     cost = cost .. "x"
   end
-  return color .. cost .. " " .. (skill.train_abbr or "?") .. RESET
+  local token = skill.train_abbr or "?"
+  if skill.train_realm == "any" and (tonumber(skill.train_tier) or 0) > 0 then
+    token = "T" .. skill.train_tier .. " any"
+  end
+  return color .. cost .. " " .. token .. RESET
 end
 
 local function skill_buttons(name, skill)
@@ -110,10 +114,9 @@ local function render_columns(lines, actions, width, names, skills)
     local skill = skills[name]
     local status = training_status(skill)
     local train, auto = skill_buttons(name, skill)
-    local dim = skill.unlocked == 1 and C.white or C.dim
 
     local cells = {
-      dim .. pagelib.title(name) .. RESET,
+      pagelib.title(name),
       skill.unlocked == 1 and tostring(skill.rank or 0) or "-",
       progress_text(skill, progress_width),
       next_cost(skill),
@@ -144,13 +147,14 @@ local function render_columns(lines, actions, width, names, skills)
 end
 
 local function render_compact(lines, actions, width, names, skills)
-  for _, name in ipairs(names) do
+  for i, name in ipairs(names) do
     local first = #lines + 1
+    local color = pagelib.zebra(i - 1)
     local skill = skills[name]
     local status = training_status(skill)
     local rank = skill.unlocked == 1 and (" R" .. tostring(skill.rank or 0)) or ""
-    lines[#lines + 1] = pagelib.trunc(pagelib.title(name) .. rank .. "  " .. status[2] .. status[1]
-      .. RESET, width)
+    lines[#lines + 1] = pagelib.trunc(color .. pagelib.title(name) .. rank .. "  "
+      .. status[2] .. status[1] .. RESET, width)
     if skill.unlocked == 1 and skill.can_train ~= -1 then
       local xp = progress_text(skill, math.min(24, width - 2))
       lines[#lines + 1] = pagelib.trunc("  " .. xp .. " XP", width)
@@ -210,7 +214,7 @@ function M.lines(width)
   for _, realm in ipairs(REALMS) do
     section(groups[realm], realm .. " Skills", pagelib.REALM_COLOR[realm] or C.yellow)
   end
-  if show_locked then section(locked, "Locked Skills", C.dim) end
+  if show_locked then section(locked, "Locked Skills", C.bright_red) end
   if #lines == 1 and #locked > 0 then
     lines[#lines + 1] = pagelib.trunc("No unlocked skills.", width)
   end

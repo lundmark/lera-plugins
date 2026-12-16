@@ -98,13 +98,15 @@ local function choose(label)
 end
 
 state.apply("Skills", { skills_0 = {
+  alchemy = { unlocked = 1, can_train = 0, train_realm = "Fantasy", rank = 1 },
   woodwork = { unlocked = 1, can_train = 1, train_realm = "Fantasy", rank = 2, trained = 2,
     train_cost = 3, train_have = 24, train_abbr = "wrn", autotrain = 0,
     into = 140, to_next = -40, xp_rank = 4 },
   gemcraft = { unlocked = 1, can_train = -3, train_realm = "Fantasy", rank = 1,
     into = 50, to_next = 0, xp_rank = 2 },
   reaving = { unlocked = 1, can_train = 0, train_realm = "any", rank = 3,
-    into = 45, to_next = 105, xp_rank = 3 },
+    into = 45, to_next = 105, xp_rank = 3,
+    train_cost = 80, train_have = 100, train_tier = 2, train_abbr = "any" },
   bladesmithing = { unlocked = 0, can_train = -2, train_realm = "Fantasy" },
 } })
 state.apply("Buildings", { bldgs = { "Grand Forge|2" } })
@@ -140,6 +142,14 @@ assert(drawn[reaving_y]:find("45/150", 1, true) and drawn[reaving_y]:find("Needs
 local _, gemcraft_y = button("Gemcraft")
 assert(drawn[gemcraft_y]:find("50/50", 1, true)
   and drawn[gemcraft_y]:find("Needs tokens", 1, true))
+local skills_page = require("pages.skills")
+for _, width in ipairs({ 48, 106 }) do
+  local text = table.concat(skills_page.lines(width), "\n")
+  assert(text:find(pagelib.C.bright_white .. "Alchemy", 1, true))
+  assert(text:find(pagelib.C.gray .. "Gemcraft", 1, true))
+  assert(text:find(pagelib.C.yellow .. "Needs tokens", 1, true))
+  assert(text:find("80/100 T2 any", 1, true))
+end
 assert(drawn[reaving_y]:find("[", 1, true) == drawn[train_y]:find("[", 1, true),
   "skill XP bars are not in the same column")
 assert(not click(55, train_y), "plain skill text must not send a command")
@@ -304,6 +314,7 @@ local expected = {
   info = "120/200", inventory = "30/60", skills = "XP to next rank",
   buildings = "50%", refinery = "75%", jobs = "50%",
   automation = "Crafting Automation", recipes = "Ingredients", market = "High bid",
+  enchant = "Enchanting", masterwork = "Masterwork Queue",
 }
 for _, page in ipairs(window.PAGES) do
   local wide = table.concat(page.mod.lines(106), "\n")
@@ -316,6 +327,56 @@ for _, page in ipairs(window.PAGES) do
   end
 end
 local recipes = require("pages.recipes")
+local function check_recipe_order()
+  recipes.search("")
+  state.apply("Buildings", { bldgs = { "Grand Forge|2" } })
+  state.apply("Jobs", { queue_cap = 5, automation = { { enabled = 1 } } })
+  state.apply("Skills", { skills_0 = { woodwork = { rank = 20, unlocked = 1 } } })
+  state.apply("Recipes", {
+    known_chaos = {
+      { building = "Bone Forge", name = "Chaos Blade", id = "prod-chaos", rank = 10 },
+    },
+    known_fantasy = {
+      { building = "Grand Forge", name = "Alpha High", id = "prod-alpha", rank = 20, skill = "woodwork" },
+      { building = "Grand Forge", name = "Zulu Low", id = "prod-zulu", rank = 2, skill = "woodwork" },
+    },
+    catalogue_chaos = {
+      { building = "Bone Forge", name = "Alpha Unknown", rank = 24, tier = 2 },
+      { building = "Bone Forge", name = "Zulu Low", rank = 5, tier = 1 },
+    },
+    catalogue_fantasy = {
+      { building = "Grand Forge", name = "Alpha High", rank = 20, tier = 2 },
+      { building = "Grand Forge", name = "Zulu Unknown", rank = 1, tier = 1 },
+      { building = "Grand Forge", name = "Zulu Low", rank = 2, tier = 1 },
+    },
+  })
+  local catalogue = table.concat(recipes.lines(106), "\n")
+  local learned = assert(catalogue:find("Zulu Low", 1, true))
+  local chaos = assert(catalogue:find("Chaos Blade", 1, true))
+  local high = assert(catalogue:find("Alpha High", 1, true))
+  local heading = assert(catalogue:find("Production Catalogue", 1, true))
+  local low_unknown = assert(catalogue:find("Zulu Unknown", 1, true))
+  local same_name = assert(catalogue:find("Zulu Low", learned + 1, true))
+  local high_unknown = assert(catalogue:find("Alpha Unknown", 1, true))
+  assert(learned < chaos and chaos < high and high < heading, "known recipes out of rank order")
+  assert(heading < low_unknown and low_unknown < same_name and same_name < high_unknown,
+    "unlearned recipes out of rank order across stations")
+  assert(not catalogue:find("Alpha High", high + 1, true), "learned recipe repeated in catalogue")
+  assert(not catalogue:find("Zulu Low", same_name + 1, true), "station match was listed twice")
+  local jobs = table.concat(require("pages.jobs").lines(106), "\n")
+  assert(jobs:find("Zulu Low", 1, true) < jobs:find("Alpha High", 1, true))
+  assert(not jobs:find("Zulu Unknown", 1, true))
+  local C = pagelib.C
+  for _, page in ipairs({ catalogue, jobs }) do
+    local row = assert(page:match("[^\n]*Zulu Low[^\n]*"))
+    assert(row:find(C.bright_white .. "Zulu Low", 1, true), "actionable name overrides the stripe")
+    assert(row:find(C.bright_green .. "[Queue 1]", 1, true))
+    assert(row:find(C.bright_cyan .. "[More]", 1, true))
+    assert(row:find(C.yellow .. "[Repeat]", 1, true), "controls should fit on the recipe row")
+  end
+  assert(jobs:find(C.gray .. "Alpha High", 1, true))
+end
+
 window.set_page("recipes")
 recipes.search("mana crystal")
 render()
@@ -424,6 +485,11 @@ assert(visible("Build Rift Drills first"))
 assert(click(button("Rift Drills")))
 choose("Queue Tier 1 construction")
 assert(sent[#sent] == "cbuild construct Rift Drills confirm")
+local building_text = table.concat(require("pages.buildings").lines(106), "\n")
+assert(building_text:find(pagelib.C.bright_green .. "Built", 1, true))
+assert(building_text:find(pagelib.C.bright_cyan .. "Under construction", 1, true))
+assert(building_text:find(pagelib.C.yellow .. "Awaiting funding", 1, true))
+assert(building_text:find(pagelib.C.bright_red .. "Build Boneworks first", 1, true))
 before = #sent
 assert(click(button("Soul Well")))
 assert(#sent == before, "clicking a building spent tokens before confirmation")
@@ -486,16 +552,22 @@ state.apply("State", { materials = {
 } })
 local inventory = require("pages.inventory")
 local C, reset = pagelib.C, pagelib.RESET
+-- The separators between labels take the row's stripe colour.
 for _, width in ipairs({ 48, 106 }) do
   local lines = inventory.lines(width)
   local body = table.concat(lines, "\n")
   assert(body:find(C.white .. "Raw" .. reset, 1, true))
   assert(body:find(C.bright_green .. "Refined" .. reset, 1, true))
   assert(body:find(C.magenta .. "Special" .. reset, 1, true))
-  assert(body:find(C.yellow .. "crude" .. reset .. ", " .. C.dim .. "poor" .. reset, 1, true))
-  assert(body:find("2 " .. C.bright_green .. "good" .. reset .. ", " .. C.bright_cyan .. "superior" .. reset, 1, true))
+  assert(body:find(C.yellow .. "crude" .. reset .. C.bright_white .. ", " .. C.dim .. "poor" .. reset, 1, true))
+  assert(body:find("2 " .. C.bright_green .. "good" .. reset .. C.gray .. ", "
+    .. C.bright_cyan .. "superior" .. reset, 1, true))
   assert(body:find(C.magenta .. "legendary" .. reset, 1, true))
 end
+-- The quality line belongs to its material: the next material takes the
+-- other stripe colour.
+assert(table.concat(inventory.lines(106), "\n"):find(C.gray .. "Flesh Pulp", 1, true),
+  "a quality line must not use up a stripe")
 print("Inventory color codes material types and individual quality labels: PASS")
 protocol.reset_connection()
 local first = { building = "Grand Forge", name = "Star Silver Axe", production = 1 }
@@ -718,3 +790,49 @@ do
   assert(both:find("Missing from storage: 1x Spirit Thread or Aether Pearl", 1, true), both)
 end
 print("Recipe hover checks every option of an 'A or B' input: PASS")
+check_recipe_order()
+
+state.reset()
+protocol.reset_connection()
+state.apply("Buildings", {
+  bldgs = { "Bone Forge|1", "Flesh Atelier|1", "Grand Forge|1", "Fleshworks|1", "Rift Foundry|1" },
+  refineries = { "Fleshworks|1|Flesh Pulp|0|1|2|1", "Rift Foundry|1|Void Iron|100|1|2|1" },
+})
+assert(protocol.on_gmcp("Craft.Refining", { refining_1_1_2_s = {
+  { building = "Fleshworks", material = "Flesh Pulp", due = 1120, duration = 240 },
+  { building = "Rift Foundry", reason = "no T1 soul fuel" },
+} }))
+assert(not state.get().refining, "partial refining frame published")
+assert(protocol.on_gmcp("Craft.Refining", { refining_1_2_2_l = { 1000 } }))
+lera.time = function() return 1060 end
+local refinery = require("pages.refinery")
+local activity = table.concat(refinery.lines(106), "\n")
+assert(activity:find("Paused: Flesh Pulp", 1, true) and activity:find("50%  2m 0s", 1, true))
+assert(activity:find("no T1 soul fuel", 1, true))
+assert(protocol.on_gmcp("Craft.Refining", { full = 1, clock = 0, stations = {
+  { building = "Fleshworks", material = "Bone Lattice", due = 1120 },
+  { building = "Rift Foundry", material = "Void Iron", due = 1000,
+    reason = "completed unit is waiting for stockpile space" },
+} }))
+activity = table.concat(refinery.lines(106), "\n")
+assert(activity:find("Working on Bone Lattice", 1, true) and activity:find("(1m 0s)", 1, true))
+assert(activity:find("Waiting to deliver Void Iron", 1, true))
+
+state.apply("Recipes", { catalogue_chaos = {
+  { building = "Bone Forge", name = "Bone Sword", production = 1 },
+  { building = "Flesh Atelier", name = "Flesh Vest", production = 1 },
+}, catalogue_fantasy = {
+  { building = "Grand Forge", name = "Mana Axe", production = 1 },
+} })
+state.apply("Jobs", {
+  queues = { { building = "Bone Forge", depth = 0 },
+    { building = "Grand Forge", current_id = "axe", depth = 0 } },
+  automation = { { enabled = 1 },
+    { building = "Flesh Atelier", realm = "Chaos", recipe = "Flesh Vest", status = "Needs 2 Flesh Pulp" } },
+})
+local idle = require("production").empty_stations(state.get())
+assert(#idle == 2 and idle[1][1] == "Bone Forge" and idle[1][2] == "No repeat recipe"
+  and idle[2][1] == "Flesh Atelier" and idle[2][2] == "Needs 2 Flesh Pulp")
+local automation = table.concat(require("pages.automation").lines(106), "\n")
+assert(automation:find("Nothing Queued (2)", 1, true))
+print("Refinery countdowns and empty production queues: PASS")

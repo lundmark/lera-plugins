@@ -58,27 +58,25 @@ local function realm_buildings(s, realm, tiers, queues)
   for name, group in pairs(buildings) do
     -- Owned refinery catalogue entries are not typed production jobs.
     if queues[name] or group.is_production then names[#names + 1] = name end
-    table.sort(group.recipes, function(a, b) return a.recipe.name < b.recipe.name end)
+    table.sort(group.recipes, function(a, b)
+      return pagelib.recipe_rank_less(a.recipe, b.recipe)
+    end)
   end
   table.sort(names)
   return names, buildings
 end
 
-local function draw_attention(lines, actions, width, s, queues, realms)
-  local rows, buttons, idle = {}, {}, {}
+local function draw_attention(lines, actions, width, s)
+  local rows, buttons = {}, {}
   for _, q in ipairs(s.queues) do
     if q.stalled == 1 then
       local missing = q.shortfall and q.shortfall ~= "" and q.shortfall or "materials"
-      rows[#rows + 1] = { q.building or "?", "Missing " .. missing }
+      rows[#rows + 1] = { q.building or "?", C.bright_red .. "Missing " .. missing .. pagelib.RESET }
       buttons[#rows] = { { label = "Inventory", page = "inventory" },
         { label = "Refinery", page = "refinery" } }
     end
   end
-  for _, realm in ipairs(REALMS) do
-    for _, name in ipairs(realms[realm].names) do
-      if not queues[name] then idle[#idle + 1] = name end
-    end
-  end
+  local idle = production.empty_stations(s)
   if #rows == 0 and #idle == 0 then return end
   local function add(line) lines[#lines + 1] = line end
   add(pagelib.header(width, "Needs Attention"))
@@ -89,8 +87,10 @@ local function draw_attention(lines, actions, width, s, queues, realms)
     }, rows, actions, buttons)
   end
   if #idle > 0 then
-    add(pagelib.header(width, "Idle Buildings (" .. #idle .. ")", C.dim))
-    for _, name in ipairs(idle) do add(pagelib.trunc("  " .. name, width)) end
+    add(pagelib.header(width, "Idle Buildings (" .. #idle .. ")"))
+    pagelib.add_table(lines, width, {
+      { title = "Nothing queued", w = 23 }, { title = "Repeat status", w = "*" },
+    }, idle)
   end
   add("")
 end
@@ -185,7 +185,7 @@ function M.lines(width)
   end
 
   if #s.ready > 0 then
-    add(pagelib.header(width, "Ready to Collect"))
+    add(pagelib.header(width, "Ready to Collect", C.bright_green))
     action("Collect all", "ccollect", #s.ready .. " finished")
     local rows, details = {}, {}
     for _, item in ipairs(s.ready) do
@@ -206,13 +206,13 @@ function M.lines(width)
     local names, buildings = realm_buildings(s, realm, tiers, queues)
     realms[realm] = { names = names, buildings = buildings }
   end
-  draw_attention(lines, actions, width, s, queues, realms)
+  draw_attention(lines, actions, width, s)
 
   if #s.builds > 0 then
     local sorted = {}
     for _, b in ipairs(s.builds) do sorted[#sorted + 1] = b end
     table.sort(sorted, function(a, b) return (a.building or "") < (b.building or "") end)
-    add(pagelib.header(width, "Under Construction"))
+    add(pagelib.header(width, "Under Construction", C.bright_cyan))
     local rows = {}
     for _, b in ipairs(sorted) do
       rows[#rows + 1] = { pagelib.building_label(b.building or "?", s.building_types),
@@ -297,9 +297,7 @@ function M.lines(width)
       local base = (recipe.time or 0) > 0 and (math.ceil(recipe.time / 60) .. " min") or "-"
       local buttons, note = production.actions(s, recipe, q, tier, row.tier, stock)
       recipe_buttons[#rows + 1] = buttons
-      local name_cell = buttons and buttons.primary and C.bright_cyan .. recipe.name .. pagelib.RESET
-        or recipe.name
-      rows[#rows + 1] = { name_cell, recipe.rank or "-", base, recipe.materials or "-", note }
+      rows[#rows + 1] = { recipe.name, recipe.rank or "-", base, recipe.materials or "-", note }
     end
     if #rows > 0 then
       pagelib.add_table(lines, width, {
