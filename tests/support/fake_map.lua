@@ -1,6 +1,11 @@
 -- Pure-Lua in-memory stand-in for Lera's native map module.
 -- It implements the subset used by mapper/mapview with the same argument and
 -- result shapes, including resolved external-id exits and atomic batch calls.
+-- path() is a deliberately small Dijkstra model of Lera's native graph: each
+-- edge costs max(exit.weight, 1) + max(destination.weight, 1), unresolved exits
+-- are ignored, and avoid_locked skips exit locks, door 3, and FLAG_LOCKED
+-- destination rooms.  The start room remains legal and zero limits are
+-- unlimited, matching the public Map API.
 
 local M = {}
 
@@ -34,12 +39,13 @@ function M.new(opts)
   opts = opts or {}
   local api = {
     FLAG_VIRTUAL = 1,
+    FLAG_LOCKED = 2,
     NULL = {},
     _calls = {
       import_legacy = 0, rooms_in_box = 0, neighbourhood = 0,
       get_room = 0, upsert_room = 0, update_room = 0, set_position = 0,
       exits = 0, add_exit = 0, remove_exit = 0, delete_room = 0,
-      batch = 0, flush = 0, last_error = 0,
+      path = 0, batch = 0, flush = 0, last_error = 0,
     },
   }
   local writer_error = opts.last_error
@@ -288,6 +294,131 @@ function M.new(opts)
       out[#out + 1] = e
     end
     return out
+  end
+
+  local function positive_integer(value, label)
+    assert(type(value) == "number" and value > 0 and value == math.floor(value),
+      label .. " must be a positive integer")
+    return value
+  end
+
+  local function nonnegative_integer(value, label)
+    assert(type(value) == "number" and value >= 0 and value == math.floor(value),
+      label .. " must be a non-negative integer")
+    return value
+  end
+
+  function api.set_room_weight(id, weight)
+    positive_integer(id, "room id")
+    positive_integer(weight, "weight")
+    local room = state.rooms[id]
+    if not room then return nil, "unknown map room" end
+    room.weight = weight
+    return true
+  end
+
+  function api.set_room_locked(id, locked)
+    positive_integer(id, "room id")
+    assert(type(locked) == "boolean", "locked must be a boolean")
+    local room = state.rooms[id]
+    if not room then return nil, "unknown map room" end
+    local flags = room.flags or 0
+    local present = flags % 4 >= api.FLAG_LOCKED
+    if locked and not present then flags = flags + api.FLAG_LOCKED end
+    if not locked and present then flags = flags - api.FLAG_LOCKED end
+    room.flags = flags
+    return true
+  end
+
+  function api.set_exit_weight(from_id, dir, weight)
+    positive_integer(from_id, "room id")
+    assert(type(dir) == "string", "direction must be a string")
+    positive_integer(weight, "weight")
+    if not state.rooms[from_id] then return nil, "unknown map room" end
+    local exit = state.exits[from_id][dir]
+    if not exit then return nil, "unknown map exit" end
+    exit.weight = weight
+    return true
+  end
+
+  function api.set_exit_locked(from_id, dir, locked)
+    positive_integer(from_id, "room id")
+    assert(type(dir) == "string", "direction must be a string")
+    assert(type(locked) == "boolean", "locked must be a boolean")
+    if not state.rooms[from_id] then return nil, "unknown map room" end
+    local exit = state.exits[from_id][dir]
+    if not exit then return nil, "unknown map exit" end
+    exit.locked = locked
+    return true
+  end
+
+  function api.path(from_id, to_id, path_opts)
+    api._calls.path = api._calls.path + 1
+    positive_integer(from_id, "from id")
+    positive_integer(to_id, "to id")
+    if path_opts ~= nil then assert(type(path_opts) == "table", "options must be a table") end
+    path_opts = path_opts or {}
+    local avoid_locked = path_opts.avoid_locked
+    if avoid_locked == nil then avoid_locked = true
+    else assert(type(avoid_locked) == "boolean", "avoid_locked must be a boolean") end
+    local max_cost = path_opts.max_cost or 0
+    local max_steps = path_opts.max_steps or 0
+    nonnegative_integer(max_cost, "max_cost")
+    nonnegative_integer(max_steps, "max_steps")
+    if not state.rooms[from_id] or not state.rooms[to_id] then
+      return nil, "unknown map room"
+    end
+    if from_id == to_id then
+      return { steps = {}, dirs = {}, rooms = {from_id}, cost = 0 }
+    end
+
+    local function state_key(id, steps)
+      return max_steps == 0 and tostring(id) or (tostring(id) .. ":" .. steps)
+    end
+    local queue = {{ id = from_id, cost = 0, dirs = {}, steps = {}, rooms = {from_id} }}
+    local best = {[state_key(from_id, 0)] = 0}
+    while #queue > 0 do
+      table.sort(queue, function(a, b)
+        if a.cost ~= b.cost then return a.cost < b.cost end
+        if #a.steps ~= #b.steps then return #a.steps < #b.steps end
+        return a.id < b.id
+      end)
+      local current = table.remove(queue, 1)
+      if current.cost == best[state_key(current.id, #current.steps)] then
+        if current.id == to_id then
+          return { steps = current.steps, dirs = current.dirs,
+            rooms = current.rooms, cost = current.cost }
+        end
+        if max_steps == 0 or #current.steps < max_steps then
+          for _, dir in ipairs(sorted_keys(state.exits[current.id])) do
+            local raw = state.exits[current.id][dir]
+            local exit = resolve_exit(raw)
+            local destination = exit.to and state.rooms[exit.to] or nil
+            local room_locked = destination
+              and ((destination.flags or 0) % 4 >= api.FLAG_LOCKED)
+            local blocked = avoid_locked and (exit.locked or exit.door == 3 or room_locked)
+            if destination and not blocked then
+              local next_cost = current.cost + math.max(exit.weight or 1, 1)
+                + math.max(destination.weight or 1, 1)
+              local next_key = state_key(exit.to, #current.steps + 1)
+              if (max_cost == 0 or next_cost <= max_cost)
+                  and (best[next_key] == nil or next_cost < best[next_key]) then
+                best[next_key] = next_cost
+                local dirs, steps, rooms = copy(current.dirs), copy(current.steps),
+                  copy(current.rooms)
+                dirs[#dirs + 1] = dir
+                steps[#steps + 1] = exit.command and exit.command ~= ""
+                  and exit.command or dir
+                rooms[#rooms + 1] = exit.to
+                queue[#queue + 1] = { id = exit.to, cost = next_cost,
+                  dirs = dirs, steps = steps, rooms = rooms }
+              end
+            end
+          end
+        end
+      end
+    end
+    return nil
   end
 
   function api.incoming(id)

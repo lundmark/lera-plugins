@@ -801,6 +801,42 @@ function M.is_walking()
   return #walk_queue > 0 or walk_paused
 end
 
+-- Run an already-expanded list of MUD commands through the normal walk queue.
+-- This is the hand-off used by mapper and other route producers: queue delay,
+-- pause markers, continue, and clearing remain owned by speedwalk.  Replacing a
+-- live walk would make the caller's idea of the current room unreliable, so an
+-- active walk is refused rather than silently discarded.
+function M.run_commands(commands, opts)
+  if type(commands) ~= "table" then
+    return nil, "commands must be an array of non-empty strings"
+  end
+  if opts ~= nil and type(opts) ~= "table" then
+    return nil, "options must be a table"
+  end
+
+  local count = 0
+  for key in pairs(commands) do
+    if type(key) ~= "number" or key < 1 or key ~= math.floor(key) then
+      return nil, "commands must be an array of non-empty strings"
+    end
+    if key > count then count = key end
+  end
+  if count == 0 then return nil, "commands must not be empty" end
+
+  local copy = {}
+  for i = 1, count do
+    local command = commands[i]
+    if type(command) ~= "string" or command == "" then
+      return nil, "command " .. i .. " must be a non-empty string"
+    end
+    copy[i] = command
+  end
+  if M.is_walking() then return nil, "a speedwalk is already running" end
+
+  start_walk(copy)
+  return true
+end
+
 -- Check if paused
 function M.is_paused()
   return walk_paused
