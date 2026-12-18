@@ -365,9 +365,8 @@ function M.new(opts)
     local max_steps = path_opts.max_steps or 0
     nonnegative_integer(max_cost, "max_cost")
     nonnegative_integer(max_steps, "max_steps")
-    if not state.rooms[from_id] or not state.rooms[to_id] then
-      return nil, "unknown map room"
-    end
+    if not state.rooms[from_id] then return nil, "unknown from room" end
+    if not state.rooms[to_id] then return nil, "unknown to room" end
     if from_id == to_id then
       return { steps = {}, dirs = {}, rooms = {from_id}, cost = 0 }
     end

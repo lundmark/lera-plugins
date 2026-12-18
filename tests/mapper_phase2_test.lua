@@ -39,6 +39,11 @@ check("fake map skips door-3 exits", model.path(ma, mb) == nil)
 assert(model.add_exit(ma, "portal", {door = 0}))
 local bad_opts = pcall(model.path, ma, mb, {avoid_locked = "yes"})
 check("fake map validates path options", bad_opts == false)
+local _, unknown_from_err = model.path(9999, mb)
+local _, unknown_to_err = model.path(ma, 9999)
+check("fake map path matches native unknown-room errors",
+  unknown_from_err == "unknown from room" and unknown_to_err == "unknown to room",
+  tostring(unknown_from_err) .. "; " .. tostring(unknown_to_err))
 
 local clock = 1000
 lera = {time = function() clock = clock + 1; return clock end}
@@ -55,7 +60,7 @@ ui = {
   text = function() end,
 }
 
-local ri = {id = nil, name = nil, area = nil, exits = {}, destinations = {}}
+local ri = {id = nil, name = nil, area = nil, exits = {}, destinations = {}, raw = nil}
 local change_callbacks, info_callbacks = {}, {}
 local roominfo = {
   room_id = function() return ri.id end,
@@ -64,7 +69,8 @@ local roominfo = {
   exits = function() return ri.exits end,
   exit_destinations = function() return ri.destinations end,
   info = function()
-    return {room_id = ri.id, room = ri.name, area = ri.area, exits = ri.exits}
+    return {room_id = ri.id, room = ri.name, area = ri.area, exits = ri.exits,
+      raw = ri.raw}
   end,
   is_synced = function() return ri.id ~= nil end,
   on_room_change = function(fn) change_callbacks[#change_callbacks + 1] = fn; return #change_callbacks end,
@@ -117,10 +123,10 @@ package.loaded.mapper = nil
 local mapper = require("mapper")
 mapper.on_load()
 
-local function enter(id, name, exits, destinations, area)
+local function enter(id, name, exits, destinations, area, raw)
   local old_id, old_name = ri.id, ri.name
   ri.id, ri.name, ri.exits = id, name, exits or {}
-  ri.destinations, ri.area = destinations or {}, area
+  ri.destinations, ri.area, ri.raw = destinations or {}, area, raw
   if old_id ~= id or old_name ~= name then
     for _, callback in ipairs(change_callbacks) do callback(name, old_name) end
   end
@@ -250,6 +256,82 @@ enter(100, "Start", {}, {}, "Town")
 suppressed_route, suppressed_err = mapper.find_path("888")
 check("suppressed VR target is reported explicitly",
   suppressed_route == nil and suppressed_err:find("suppressed", 1, true), suppressed_err)
+
+-- A room learned as shared-id remains in the native graph, including its old
+-- outgoing edge. Routes through that row must never reach speedwalk, even when
+-- the caller opts into locked edges.
+mapper.on_unload()
+native = fake_map.new()
+_G.map = native
+ri.id, ri.name, ri.exits, ri.destinations, ri.raw = nil, nil, {}, {}, nil
+change_callbacks, info_callbacks = {}, {}
+package.loaded.mapper = nil
+mapper = require("mapper")
+mapper.on_load()
+enter(100, "Start", {"n"}, {n = 888}, "Town")
+enter(888, "Generated", {"n"}, {n = 200}, "VR")
+enter(200, "Beyond", {}, {}, "Town")
+enter(888, "Maze One", {"n"}, {n = 888}, "VR")
+enter(888, "Maze Two", {"n"}, {n = 888}, "VR")
+enter(888, "Maze Three", {"n"}, {n = 888}, "VR")
+enter(100, "Start", {"n"}, {n = 888}, "Town")
+local crossed_route, crossed_err = mapper.find_path("200")
+check("routes cannot cross a learned shared-id VR room",
+  crossed_route == nil
+    and crossed_err == "route crosses suppressed shared-id VR room 888", crossed_err)
+handed = {}
+command("go 200")
+check("map go does not walk through a learned shared-id VR room",
+  #handed == 0 and output_has("route crosses suppressed shared-id VR room 888"),
+  table.concat(output, "\n"))
+command("go 200 --locked")
+check("map go --locked keeps shared-id route suppression",
+  #handed == 0 and output_has("route crosses suppressed shared-id VR room 888"),
+  table.concat(output, "\n"))
+
+-- Authoritative no_explorer suppression can leave a foreign row and foreign
+-- inbound edge in the shared store. Missing working rooms are rejected too.
+local noexplorer_start = assert(native.add_room({ext_id = "300", name = "Safe Start"}))
+local noexplorer_mid = assert(native.add_room({ext_id = "777", name = "No Explorer"}))
+local noexplorer_end = assert(native.add_room({ext_id = "400", name = "Safe End"}))
+assert(native.add_exit(noexplorer_start, "n", {to = noexplorer_mid}))
+assert(native.add_exit(noexplorer_mid, "n", {to = noexplorer_end}))
+enter(300, "Safe Start", {"n"}, {n = 777}, "Town")
+enter(400, "Safe End", {}, {}, "Town")
+enter(777, "No Explorer", {"n"}, {n = 400}, "VR", {no_explorer = 1})
+enter(300, "Safe Start", {"n"}, {n = 777}, "Town")
+local noexplorer_route, noexplorer_err = mapper.find_path("400")
+check("routes cannot cross a retained authoritative no_explorer room",
+  noexplorer_route == nil and noexplorer_err == "route crosses unavailable room 777",
+  noexplorer_err)
+
+-- Activation's compatibility find() seed is capped at 500 area-less rows.
+-- Numeric endpoint resolution and M.path hydrate stored rooms beyond that cap.
+mapper.on_unload()
+native = fake_map.new()
+for i = 1, 501 do
+  assert(native.add_room({ext_id = tostring(10000 + i), name = "Filler " .. i}))
+end
+local hidden_direct = assert(native.add_room({ext_id = "9000", name = "Hidden Direct"}))
+local hidden_target = assert(native.add_room({ext_id = "9002", name = "Hidden Target"}))
+local visible_start = assert(native.add_room({ext_id = "9001", name = "Visible Start",
+  area = "Town"}))
+assert(native.add_exit(visible_start, "n", {to = hidden_direct}))
+assert(native.add_exit(visible_start, "e", {to = hidden_target}))
+_G.map = native
+ri.id, ri.name, ri.exits, ri.destinations, ri.raw = nil, nil, {}, {}, nil
+change_callbacks, info_callbacks = {}, {}
+package.loaded.mapper = nil
+mapper = require("mapper")
+mapper.on_load()
+enter(9001, "Visible Start", {"n", "e"}, {n = 9000, e = 9002}, "Town")
+local hydrated_direct, hydrated_direct_err = mapper.path(9001, 9000)
+check("mapper.path hydrates an area-less endpoint beyond the activation cap",
+  hydrated_direct and hydrated_direct.steps[1] == "n", hydrated_direct_err)
+local hydrated_route, hydrated_room = mapper.find_path("9002")
+check("numeric target resolution hydrates an area-less room beyond the activation cap",
+  hydrated_route and hydrated_route.steps[1] == "e" and hydrated_room.id == 9002,
+  hydrated_room)
 
 -- Legacy mode retains waypoints but path/edit commands degrade without raising.
 mapper.on_unload()

@@ -803,8 +803,9 @@ end
 
 -- Run an already-expanded list of MUD commands through the normal walk queue.
 -- This is the hand-off used by mapper and other route producers: queue delay,
--- pause markers, continue, and clearing remain owned by speedwalk.  Replacing a
--- live walk would make the caller's idea of the current room unreliable, so an
+-- continue, and clearing remain owned by speedwalk; callers cannot insert the
+-- empty-string pause markers used by parsed speedwalk paths. Replacing a live
+-- walk would make the caller's idea of the current room unreliable, so an
 -- active walk is refused rather than silently discarded.
 function M.run_commands(commands, opts)
   if type(commands) ~= "table" then

@@ -573,6 +573,8 @@ and sends nothing.
 `/map find <name>` includes room ID, area, reachability, step count, and cost for
 up to ten displayed matches. `/map lock [dir]`, `/map unlock [dir]`, and
 `/map weight <positive integer> [dir]` edit the current room or one of its exits.
+These are explicit user edits to the shared native map store, including when the
+current room is owned by another plugin rather than mapper.
 Existing `/map wp`, `/map wps`, and `/map delwp` commands remain available in
 both native and legacy modes.
 

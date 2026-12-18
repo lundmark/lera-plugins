@@ -1592,6 +1592,56 @@ local function room_store_id(room_id)
   return store_id
 end
 
+local function route_room_ext_id(store_id)
+  local ext_id = store_ext_by_id[store_id]
+  if ext_id ~= nil and ext_id ~= "" then return tostring(ext_id) end
+
+  local ok, stored, err = pcall(native_map.get_room, store_id)
+  if not ok then return nil, tostring(stored) end
+  if stored == nil and err ~= nil then return nil, tostring(err) end
+  if not stored or stored.ext_id == nil or stored.ext_id == "" then
+    return nil, "route crosses map room " .. tostring(store_id)
+      .. " with no external id"
+  end
+  ext_id = tostring(stored.ext_id)
+  store_ext_by_id[store_id] = ext_id
+  return ext_id
+end
+
+-- A native route may still cross rows deliberately omitted from mapper's
+-- working graph. This includes learned shared-id VR rooms, name-ignored rooms,
+-- and authoritative no_explorer rooms whose shared-store row is foreign and
+-- therefore cannot be deleted. Never hand such a route to speedwalk.
+local function validate_route_rooms(route)
+  if type(route.rooms) ~= "table" or #route.rooms == 0 then
+    return nil, "native route did not include its room sequence"
+  end
+  for _, store_id in ipairs(route.rooms) do
+    local ext_id, ext_err = route_room_ext_id(store_id)
+    if not ext_id then return nil, ext_err end
+    if shared_id_rooms[ext_id] then
+      return nil, "route crosses suppressed shared-id VR room " .. ext_id
+    end
+    local room_id = numeric_ext_id(ext_id)
+    if not room_id or not map.rooms[room_id] then
+      return nil, "route crosses unavailable room " .. ext_id
+    end
+  end
+  return true
+end
+
+local function native_route(from_store, to_store, opts)
+  local ok, route, err = pcall(native_map.path, from_store, to_store, opts)
+  if not ok then return nil, tostring(route) end
+  if not route then
+    if err then return nil, tostring(err) end
+    return nil, "no route (unreachable or over path limits)"
+  end
+  local valid, validation_err = validate_route_rooms(route)
+  if not valid then return nil, validation_err end
+  return route
+end
+
 -- Find a native lowest-cost route between two mapper/GMCP room IDs.  Native
 -- row IDs never escape this boundary: every call revalidates the external ID,
 -- because SQLite row IDs can be reused after a deletion.
@@ -1611,6 +1661,14 @@ function M.path(from_room_id, to_room_id, opts)
   if shared_id_rooms[tostring(from)] or shared_id_rooms[tostring(to)] then
     return nil, "route includes a suppressed shared-id VR room"
   end
+  if not map.rooms[from] then
+    local _, hydration_err = hydrate_room_by_ext(from)
+    if hydration_err then return nil, tostring(hydration_err) end
+  end
+  if not map.rooms[to] then
+    local _, hydration_err = hydrate_room_by_ext(to)
+    if hydration_err then return nil, tostring(hydration_err) end
+  end
   if not map.rooms[from] then return nil, "start room is unknown" end
   if not map.rooms[to] then return nil, "destination room is unknown" end
 
@@ -1619,13 +1677,7 @@ function M.path(from_room_id, to_room_id, opts)
   local to_store, to_err = room_store_id(to)
   if not to_store then return nil, to_err end
 
-  local ok, route, err = pcall(native_map.path, from_store, to_store, opts)
-  if not ok then return nil, tostring(route) end
-  if not route then
-    if err then return nil, tostring(err) end
-    return nil, "no route (unreachable or over path limits)"
-  end
-  return route
+  return native_route(from_store, to_store, opts)
 end
 
 local function sorted_room_matches(matches)
@@ -1665,6 +1717,14 @@ local function resolve_target(target)
     end
     local waypoint_room = map.rooms[waypoint_id]
     if not waypoint_room then
+      local _, hydration_err = hydrate_room_by_ext(waypoint_id)
+      if hydration_err then
+        return nil, "waypoint '" .. waypoint_name .. "' could not be loaded: "
+          .. tostring(hydration_err)
+      end
+      waypoint_room = map.rooms[waypoint_id]
+    end
+    if not waypoint_room then
       return nil, "waypoint '" .. waypoint_name .. "' points to an unavailable room"
     end
     return waypoint_room
@@ -1679,6 +1739,11 @@ local function resolve_target(target)
       return nil, "room " .. target .. " is a suppressed shared-id VR room"
     end
     local room = map.rooms[room_id]
+    if not room then
+      local _, hydration_err = hydrate_room_by_ext(room_id)
+      if hydration_err then return nil, tostring(hydration_err) end
+      room = map.rooms[room_id]
+    end
     if not room then return nil, "unknown room id " .. target end
     return room
   end
@@ -1795,9 +1860,11 @@ local function mutate_current(kind, value, dir)
   if not store_id then return nil, resolve_err end
   local setter
   if kind == "locked" then
-    setter = dir and native_map.set_exit_locked or native_map.set_room_locked
+    if dir then setter = native_map.set_exit_locked
+    else setter = native_map.set_room_locked end
   else
-    setter = dir and native_map.set_exit_weight or native_map.set_room_weight
+    if dir then setter = native_map.set_exit_weight
+    else setter = native_map.set_room_weight end
   end
   if type(setter) ~= "function" then return nil, MAP_EDIT_UNAVAILABLE end
   local ok, result, err
@@ -1983,15 +2050,20 @@ local function handle_map_command(args)
         print("[mapper] No rooms matching '" .. pattern .. "'")
       else
         print("[mapper] Found " .. #results .. " rooms:")
+        local find_from_store
+        if native_map and type(native_map.path) == "function"
+            and map.current_room_id and map.rooms[map.current_room_id] then
+          find_from_store = room_store_id(map.current_room_id)
+        end
         for i, room in ipairs(results) do
           if i > 10 then
             print("  ... and " .. (#results - 10) .. " more")
             break
           end
           local reachability = ""
-          if native_map and type(native_map.path) == "function"
-              and map.current_room_id and map.rooms[map.current_room_id] then
-            local route = M.path(map.current_room_id, room.id)
+          if find_from_store then
+            local to_store = room_store_id(room.id)
+            local route = to_store and native_route(find_from_store, to_store)
             if route then
               reachability = string.format(" - %d steps, cost %s",
                 #(route.steps or {}), tostring(route.cost or "?"))
@@ -2021,6 +2093,7 @@ local function handle_map_command(args)
     print("  /map lock [dir]         - lock the current room or one of its exits")
     print("  /map unlock [dir]       - unlock the current room or exit")
     print("  /map weight <n> [dir]   - set current room or exit traversal weight")
+    print("                           (explicitly edits the shared store, even for foreign rooms)")
     print("  /map virtual/unvirtual  - mark room as virtual")
     print("  /map vr help            - explain conservative VR detection and suppression")
     print("  /map vr                 - list learned shared-id VR rooms for this character")
