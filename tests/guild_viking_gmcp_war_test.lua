@@ -261,6 +261,32 @@ check("a units-only delta keeps the header and terrain",
       S.war_map ~= nil and S.war_map.turn == 7 and S.war_map.town == "Utrecht"
       and #S.war_map.rows == 3)
 
+local now = os.time()
+info({ campaign = { active = 1, dim = 16, turn = 115, town = "Raudrgard",
+                   hold_round = 1, march_at = now + 60, march_eta = 60, battles_won = 12 },
+       campaign_units = {
+         { kind = "ally", id = "F", c = 9, r = 0, size = 50,
+           tc = 7, march_at = now + 120 },
+       },
+       campaign_queue = { { id = "F", label = "H1" } } })
+local clock = require("campaign_clock")
+check("hold round and battle tally are decoded", S.war_map.hold_round == 1
+      and S.war_map.battles_won == 12)
+check("hold countdown is absolute", clock.hint(S.war_map, now + 10)
+      == "Holding round -- resolves in 50s")
+check("ally countdown uses the zero-based target row", clock.support_lines(S.war_map, now + 10)[1]
+      == "Ally F marching to H1 -- next tile in 1m")
+info({ campaign_units = {
+  { kind = "ally", id = "F", c = 8, size = 50, tc = 7, march_at = now + 180 },
+} })
+check("a unit delta preserves both the hold and ally route", S.war_map.hold_round == 1
+      and S.war_map.queues.F[1].sq == "H1")
+info({ campaign_queue = {} })
+check("an explicit empty route clears the queue", not S.war_map.queues.F)
+info({ campaign = { active = 1, dim = 16, turn = 116, town = "Raudrgard", hold_round = 0 } })
+check("still-marching support explains a stationary host", clock.hint(S.war_map, now)
+      == "Holding -- support marching")
+
 if failures > 0 then
   print("FAILURES: " .. failures)
   os.exit(1)

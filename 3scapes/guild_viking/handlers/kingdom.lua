@@ -622,7 +622,10 @@ local function write_campaign(parts)
     pending = tonumber(rec.pending) or 0,
     town = tostring(rec.town or ""),
     works_budget = tonumber(rec.works_budget) or 0,
-    march_eta = tonumber(rec.march_eta) or 0,
+    march_eta = (parts.campaign == nil and prev_wm and prev_wm.march_eta)
+      or tonumber(rec.march_eta) or 0,
+    march_at = tonumber(rec.march_at),
+    hold_round = tonumber(rec.hold_round),
     -- Guild.Kingdom frames are DELTAS, and these four ride on their own
     -- sibling keys (campaign_terrain / campaign_units / campaign_queue). A
     -- frame carrying only a new `campaign` record -- a turn tick, a march ETA
@@ -633,12 +636,11 @@ local function write_campaign(parts)
     -- only when the frame actually carries its key.
     rows    = (prev_wm and prev_wm.rows)    or {},
     units   = (prev_wm and prev_wm.units)   or {},
-    -- queue/queues deliberately do NOT carry forward. Their contract is the
-    -- opposite of terrain's: the server stops echoing a queue once it has
-    -- drained, and the pane falls back to its local echo -- so remembering
-    -- the last one would leave a march order on screen that no longer exists.
-    -- popups/war_campaign's own tests pin this.
-    queue = {}, queues = {},
+    -- The server sends an explicit empty campaign_queue when paths drain.
+    -- An omitted key in a delta leaves existing waypoints unchanged.
+    queues = (parts.campaign_queue == nil and prev_wm
+      and prev_wm.town == tostring(rec.town or "")
+      and (prev_wm.turn or 0) <= (tonumber(rec.turn) or 0) and prev_wm.queues) or {},
     upkeep = {
       food = tonumber(rec.upkeep_food) or 0,
       mead = tonumber(rec.upkeep_mead) or 0,
@@ -671,7 +673,7 @@ local function write_campaign(parts)
   -- "(waiting for map data...)" with a perfectly good grid in hand.
   if (wm.dim or 0) < 1 then wm.dim = #wm.rows end
 
-  if parts.battles_won ~= nil then wm.battles_won = tonumber(parts.battles_won) or 0 end
+  wm.battles_won = tonumber(rec.battles_won or parts.battles_won) or 0
   if parts.campaign_units ~= nil then wm.units = {} end
   for _, u in ipairs(parts.campaign_units or {}) do
     if type(u) == "table" then
@@ -685,6 +687,8 @@ local function write_campaign(parts)
         wm.units[#wm.units + 1] = {
           id = id, c = tonumber(u.c) or 0, r = tonumber(u.r) or 0,
           size = tonumber(u.size) or 0, f = tostring(u.flag or ""),
+          tc = tonumber(u.tc) or 0, tr = tonumber(u.tr) or 0,
+          march_at = tonumber(u.march_at) or 0,
           owner = tostring(u.owner or ""),
           kind = kind,
           -- Carried so the legend can read like the text board rather than

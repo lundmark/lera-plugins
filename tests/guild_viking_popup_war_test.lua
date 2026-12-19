@@ -346,6 +346,16 @@ reset_all()
 seed_wmap({ dim = 1, rows = { "." } })
 check("hint: holding", find_plain(war_campaign.lines(WIDTH), "Holding -- 'vcampaign move <sq>'"))
 
+S.war_map.hold_round = 1
+S.war_map.march_at = os.time() + 65
+S.war_map.units = {
+  { id = "F", kind = "ally", c = 9, r = 0, tc = 7, tr = 0, march_at = os.time() + 125 },
+}
+check("hint: committed hold displays its countdown",
+  find_plain(war_campaign.lines(WIDTH), "Holding round -- resolves in 1m"))
+check("hint: active ally displays its target and countdown",
+  find_plain(war_campaign.lines(WIDTH), "Ally F marching to H1 -- next tile in 2m"))
+
 -- =============================================================================
 -- war_campaign: upkeep + spoils lines
 -- =============================================================================
