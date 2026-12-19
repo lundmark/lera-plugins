@@ -336,6 +336,20 @@ check("recursive: the root goes first, then depth-first",
 check("recursive: the walk is over once the tree and the queue are exhausted",
       actions.walking() == nil)
 
+-- A folder with code may sit far below a chain of data-only directories.
+local deep_path = "/deep"
+for _ = 1, 16 do
+  protocol.store(deep_path, { dirs = { "sub" }, files = {}, complete = true })
+  deep_path = deep_path .. "/sub"
+end
+protocol.store(deep_path, { dirs = {}, files = { "deep.c" }, complete = true })
+sent = {}
+actions.run_recursive("lall", "/deep")
+drain()
+check("recursive: loads code below sixteen nested directories",
+      #sent == 1 and sent[1] == "lall " .. deep_path and actions.walking() == nil,
+      table.concat(sent, " | "))
+
 -- uall prompts once per directory outside /players, so the auto-answer has to
 -- count rather than hold a single path -- and keep counting across the paced
 -- sends.
