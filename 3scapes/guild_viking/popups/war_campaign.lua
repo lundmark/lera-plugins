@@ -63,6 +63,7 @@ local maplib = require("maplib")
 local details = require("popups.hover_details")
 local state = require("state")
 local cc = require("pages.city_common")
+local campaign_clock = require("campaign_clock")
 local track = require("popups.pointer_track").tracker()
 
 local S = state.S
@@ -244,26 +245,6 @@ local function make_grid(wm)
   }
 end
 
--- march_eta_text (guild_viking.lua:13988-13992), ported verbatim.
-local function march_eta_text(secs)
-  secs = secs or 0
-  if secs >= 3600 then
-    return string.format("%dh%02dm", math.floor(secs / 3600), math.floor((secs % 3600) / 60))
-  elseif secs >= 60 then
-    return string.format("%dm", math.floor(secs / 60))
-  end
-  return string.format("%ds", secs)
-end
-
-local function hint_text(wm)
-  if wm.pending and wm.pending ~= 0 then
-    return "A battle awaits -- 'vcampaign fight'"
-  elseif (wm.march_eta or 0) > 0 then
-    return "On the march -- next tile in " .. march_eta_text(wm.march_eta)
-  end
-  return "Holding -- 'vcampaign move <sq>'"
-end
-
 -- Disclosed lera addition: LEGACY draws the queued path as coloured lines
 -- and cell borders directly on the grid (13956-13980); this text port
 -- surfaces the same information (which stack is selected, and its queued
@@ -344,7 +325,10 @@ function M.lines(width)
   for _, l in ipairs(maplib.render(make_grid(wm), GRID_OPTS, width)) do out[#out + 1] = l end
   details.append_grid(out, hover, width, wm.dim or #(wm.rows or {}), wm.dim or #(wm.rows or {}),
     function(c, r) return hover_text(wm, c, r) end)
-  out[#out + 1] = pagelib.trunc(C.yellow .. hint_text(wm) .. RESET, width)
+  out[#out + 1] = pagelib.trunc(C.yellow .. campaign_clock.hint(wm) .. RESET, width)
+  for _, line in ipairs(campaign_clock.support_lines(wm)) do
+    out[#out + 1] = pagelib.trunc(C.bright_cyan .. line .. RESET, width)
+  end
 
   local up = wm.upkeep
   if up and (up.food or 0) > 0 then
@@ -353,8 +337,9 @@ function M.lines(width)
     local function _good(n, g)
       return string.format("%s%d %s%s", cc.good_color(g), n or 0, g, RESET)
     end
-    out[#out + 1] = pagelib.trunc(string.format("%sUpkeep/tile:%s %s  %s  %s  %s  %s%dd%s",
-      C.dim, RESET,
+    local upkeep_label = wm.hold_round ~= nil and "Upkeep/round:" or "Upkeep/tile:"
+    out[#out + 1] = pagelib.trunc(string.format("%s%s%s %s  %s  %s  %s  %s%dd%s",
+      C.dim, upkeep_label, RESET,
       _good(up.food, "food"), _good(up.mead, "mead"),
       _good(up.tools, "tools"), _good(up.iron, "iron"),
       C.yellow, up.daler or 0, RESET), width)
@@ -490,9 +475,10 @@ local function on_click(wm, c, r)
     -- dropped (same convention every handler in this plugin follows).
   else
     if sel_u and sel_u.c == c and sel_u.r == r then
+      local unit = selected.id
       selected = nil
       queue = {}
-      mud.send("vcampaign hold")
+      mud.send(unit == "A" and "vcampaign hold" or "vcampaign clear")
     else
       queue[#queue + 1] = { c = c, r = r, sq = sq }
       mud.send("vcampaign queue " .. selected.id .. " " .. sq)

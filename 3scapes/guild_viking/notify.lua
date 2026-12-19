@@ -197,6 +197,18 @@ end
 function M.countdown_tick()
   local dirty = false
 
+  local wm = S.war_map
+  if wm then
+    if (wm.march_at or 0) > 0 or (wm.march_eta or 0) > 0 then
+      local eta = (wm.march_at or 0) > 0 and wm.march_at - os.time() or wm.march_eta - 1
+      wm.march_eta = math.max(0, eta)
+      dirty = true
+    end
+    for _, u in ipairs(wm.units or {}) do
+      if (u.march_at or 0) > 0 then dirty = true; break end
+    end
+  end
+
   -- Carts: decrement while return_in > 1; drop entries that would land at
   -- or under 1 (a cart "arrives" without ever visibly showing 1).
   if #S.carts > 0 then

@@ -114,6 +114,7 @@ local pagelib = require("pagelib")
 local state = require("state")
 local page_opts = require("page_opts")
 local cc = require("pages.city_common")
+local campaign_clock = require("campaign_clock")
 
 local S = state.S
 local C = pagelib.C
@@ -123,19 +124,6 @@ local M = {}
 -- ---------------------------------------------------------------------------
 -- Campaign Map (guild_viking.lua:13620-14016, UNGATED -- war_map.active)
 -- ---------------------------------------------------------------------------
-
--- Ported from LEGACY's inline march-ETA formatter (guild_viking.lua:
--- 13988-13992) -- distinct convention from cc.fmt_time (zero-padded minutes,
--- no seconds component once minutes are shown).
-local function march_eta_text(secs)
-  secs = secs or 0
-  if secs >= 3600 then
-    return string.format("%dh%02dm", math.floor(secs / 3600), math.floor((secs % 3600) / 60))
-  elseif secs >= 60 then
-    return string.format("%dm", math.floor(secs / 60))
-  end
-  return string.format("%ds", secs)
-end
 
 -- The MUD's own foe-glyph rule (campaign.h:1673): ids 1-9 render as digits,
 -- 10 and up as a, b, c... A numeric id past 9 is two characters wide and
@@ -259,15 +247,10 @@ local function campaign_map_lines(add, width, wm)
     end
   end
 
-  local hint
-  if wm.pending and wm.pending ~= 0 then
-    hint = "A battle awaits -- 'vcampaign fight'"
-  elseif (wm.march_eta or 0) > 0 then
-    hint = "On the march -- next tile in " .. march_eta_text(wm.march_eta)
-  else
-    hint = "Holding -- 'vcampaign move <sq>'"
+  add(pagelib.trunc(C.yellow .. campaign_clock.hint(wm) .. pagelib.RESET, width))
+  for _, line in ipairs(campaign_clock.support_lines(wm)) do
+    add(pagelib.trunc(C.bright_cyan .. line .. pagelib.RESET, width))
   end
-  add(pagelib.trunc(C.yellow .. hint .. pagelib.RESET, width))
 
   local up = wm.upkeep
   if up and (up.food or 0) > 0 then
@@ -277,8 +260,9 @@ local function campaign_map_lines(add, width, wm)
     local function _good(n, g)
       return string.format("%s%d %s%s", cc.good_color(g), n or 0, g, pagelib.RESET)
     end
-    add(pagelib.trunc(string.format("%sUpkeep/tile:%s %s  %s  %s  %s  %s%dd%s",
-      C.dim, pagelib.RESET,
+    local upkeep_label = wm.hold_round ~= nil and "Upkeep/round:" or "Upkeep/tile:"
+    add(pagelib.trunc(string.format("%s%s%s %s  %s  %s  %s  %s%dd%s",
+      C.dim, upkeep_label, pagelib.RESET,
       _good(up.food, "food"), _good(up.mead, "mead"),
       _good(up.tools, "tools"), _good(up.iron, "iron"),
       C.yellow, up.daler or 0, pagelib.RESET), width))
