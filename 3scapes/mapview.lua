@@ -28,6 +28,10 @@ local command_id = nil
 local overlay_cache = { key = nil, value = nil, learned_shared_ids = nil }
 local native_map_resolution_attempted = false
 local cached_virtual_flag = nil
+local native_map
+local viewport = { dx = 0, dy = 0, floor = 0 }
+local pointer_targets = {}
+local pointer_down = nil
 local MAP_STORE_UNAVAILABLE = "map store unavailable (needs a Lera build with "
   .. "the native map module); using legacy mapper.json"
 
@@ -102,6 +106,9 @@ local colors = {
 
   -- Unknown exits
   unknown_fg = {50, 50, 60},
+  special_fg = {230, 160, 90},
+  cross_z_fg = {170, 140, 230},
+  cross_area_fg = {100, 200, 150},
 }
 
 --------------------------------------------------------------------------------
@@ -365,6 +372,17 @@ local function resolve_virtual_flag()
   return cached_virtual_flag or 1
 end
 
+local function resolve_native_map()
+  local candidate = type(rawget(_G, "map")) == "table" and rawget(_G, "map") or nil
+  if not candidate and not native_map_resolution_attempted then
+    native_map_resolution_attempted = true
+    local ok, mod = pcall(require, "map")
+    if ok and type(mod) == "table" then candidate = mod end
+  end
+  native_map = candidate
+  return native_map
+end
+
 local function has_virtual_flag(flags, flag)
   if type(flags) ~= "number" or flags < 0 then return false end
   return math.floor(flags / flag) % 2 == 1
@@ -531,11 +549,182 @@ local function build_known_overlay(minimap_lines, player_pos, position_to_room,
 end
 
 --------------------------------------------------------------------------------
+-- Native map.view viewport
+--------------------------------------------------------------------------------
+
+local view_offsets = {
+  n = {0, -1}, s = {0, 1}, e = {1, 0}, w = {-1, 0},
+  ne = {1, -1}, nw = {-1, -1}, se = {1, 1}, sw = {-1, 1},
+}
+
+local view_corridors = {
+  n = "|", s = "|", e = "-", w = "-",
+  ne = "/", sw = "/", nw = "\\", se = "\\",
+}
+
+local function room_external_id(room)
+  return numeric_ext_id(room and room.ext_id)
+end
+
+local function fallback_view(native, area, z, cx, cy, width, height)
+  if type(native.rooms_in_box) ~= "function" then return nil end
+  local x1 = cx - math.floor((width - 1) / 2)
+  local y1 = cy - math.floor((height - 1) / 2)
+  local x2, y2 = x1 + width - 1, y1 + height - 1
+  local boxed, err = native.rooms_in_box(area, x1, y1, z, x2, y2, z,
+    { max_rooms = 2000 })
+  if not boxed then return nil, err end
+  local included, exits = {}, {}
+  for _, room in ipairs(boxed.rooms or {}) do included[room.id] = true end
+  for _, room in ipairs(boxed.rooms or {}) do
+    for _, exit in ipairs(room.exits or {}) do
+      local destination = exit.to and type(native.get_room) == "function"
+        and native.get_room(exit.to) or nil
+      exits[#exits + 1] = {
+        from_id = room.id, to_id = exit.to, dir = exit.dir,
+        command = exit.command, weight = exit.weight or 1,
+        locked = exit.locked or false, door = exit.door or 0,
+        in_view = exit.to and included[exit.to] or false,
+        cross_z = destination and destination.z ~= nil and destination.z ~= z or false,
+        cross_area = destination and destination.area ~= nil
+          and destination.area ~= area or false,
+        to_x = destination and destination.x or nil,
+        to_y = destination and destination.y or nil,
+        to_z = destination and destination.z or nil,
+      }
+    end
+  end
+  return { area = area, z = z, bounds = { x1 = x1, y1 = y1, x2 = x2, y2 = y2 },
+    rooms = boxed.rooms or {}, exits = exits, truncated = boxed.truncated }
+end
+
+local function query_native_view(mapper, width, height)
+  local native = resolve_native_map()
+  if not native or (type(native.view) ~= "function"
+      and type(native.rooms_in_box) ~= "function") then return nil end
+  local current = mapper and mapper.current_room and mapper.current_room() or nil
+  if not current or type(native.room_by_ext) ~= "function"
+      or type(native.get_room) ~= "function" then return nil end
+  local store_id = native.room_by_ext(tostring(current.id))
+  if not store_id then return nil end
+  local stored = native.get_room(store_id)
+  if not stored or not stored.area or stored.x == nil or stored.y == nil or stored.z == nil then
+    return nil
+  end
+  local cells_w = math.max(1, math.floor((width + 1) / 2))
+  local cells_h = math.max(1, math.floor((height + 1) / 2))
+  local cx, cy = stored.x + viewport.dx, stored.y + viewport.dy
+  local z = stored.z + viewport.floor
+  local ok, result, err
+  if type(native.view) == "function" then
+    ok, result, err = pcall(native.view, stored.area, z, cx, cy,
+      cells_w, cells_h, { max_rooms = 2000 })
+  else
+    ok, result, err = pcall(fallback_view, native, stored.area, z, cx, cy,
+      cells_w, cells_h)
+  end
+  if not ok or not result then return nil, ok and err or result end
+  return result, stored, current.id
+end
+
+local function build_native_view(mapper, width, height)
+  if width <= 0 or height <= 0 then return nil end
+  local ok, result, current_store, current_ext = pcall(query_native_view,
+    mapper, width, height)
+  if not ok then return nil end
+  if not result or not result.bounds then return nil end
+  local grid, kinds = {}, {}
+  for row = 1, height do
+    grid[row], kinds[row] = {}, {}
+    for col = 1, width do grid[row][col] = " " end
+  end
+  local positions, rooms_by_id, room_cells = {}, {}, {}
+  local candidates = {}
+  for _, room in ipairs(result.rooms or {}) do
+    if room.x ~= nil and room.y ~= nil and room.z == result.z then
+      local row = (room.y - result.bounds.y1) * 2 + 1
+      local col = (room.x - result.bounds.x1) * 2 + 1
+      if row >= 1 and row <= height and col >= 1 and col <= width then
+        local key = cell_key(row, col)
+        local old = candidates[key]
+        if not old or room.id < old.id then candidates[key] = room end
+      end
+    end
+  end
+  for key, room in pairs(candidates) do
+    local row, col = key:match("^(%d+),(%d+)$")
+    row, col = tonumber(row), tonumber(col)
+    local ext_id = room_external_id(room)
+    local current = room.id == current_store.id or ext_id == current_ext
+    grid[row][col] = current and "@" or "O"
+    kinds[row][col] = current and "current" or "room"
+    positions[room.id] = { row = row, col = col }
+    rooms_by_id[room.id] = room
+    if ext_id then room_cells[key] = ext_id end
+  end
+
+  local function marker(source, char, kind, preferred)
+    local choices = {}
+    if preferred then choices[#choices + 1] = preferred end
+    choices[#choices + 1] = {1, 0}
+    choices[#choices + 1] = {-1, 0}
+    choices[#choices + 1] = {0, 1}
+    choices[#choices + 1] = {0, -1}
+    for _, offset in ipairs(choices) do
+      local row, col = source.row + offset[2], source.col + offset[1]
+      if row >= 1 and row <= height and col >= 1 and col <= width
+          and grid[row][col] == " " then
+        grid[row][col], kinds[row][col] = char, kind
+        return
+      end
+    end
+  end
+
+  for _, exit in ipairs(result.exits or {}) do
+    local source = positions[exit.from_id]
+    if source then
+      local offset = view_offsets[exit.dir]
+      local destination = exit.to_id and positions[exit.to_id] or nil
+      local special = not offset and exit.dir ~= "u" and exit.dir ~= "d"
+        and exit.dir ~= "up" and exit.dir ~= "down"
+      if exit.cross_area then
+        marker(source, "A", "cross_area", offset)
+      elseif exit.cross_z or exit.dir == "u" or exit.dir == "up"
+          or exit.dir == "d" or exit.dir == "down" then
+        local up = exit.to_z ~= nil and exit.to_z > result.z
+          or exit.dir == "u" or exit.dir == "up"
+        marker(source, up and "^" or "v", "cross_z", offset)
+      elseif special or (type(exit.command) == "string" and exit.command ~= ""
+          and exit.command ~= exit.dir) then
+        marker(source, "!", "special", offset)
+      elseif offset and destination
+          and destination.row == source.row + offset[2] * 2
+          and destination.col == source.col + offset[1] * 2 then
+        local row, col = source.row + offset[2], source.col + offset[1]
+        if row >= 1 and row <= height and col >= 1 and col <= width
+            and grid[row][col] == " " then
+          grid[row][col], kinds[row][col] = view_corridors[exit.dir], "corridor"
+        end
+      elseif offset then
+        marker(source, view_corridors[exit.dir], "corridor", offset)
+      end
+    end
+  end
+  local lines = {}
+  for row = 1, height do lines[row] = table.concat(grid[row]) end
+  return { lines = lines, kinds = kinds, room_cells = room_cells,
+    current_ext = current_ext, result = result }
+end
+
+--------------------------------------------------------------------------------
 -- Rendering
 --------------------------------------------------------------------------------
 
 function M.render(rect, opts)
   opts = opts or {}
+  local local_pass = not (lera and type(lera.render_pass) == "function"
+    and lera.render_pass() == "remote")
+  if local_pass then pointer_targets = {} end
   local show_border = opts.show_border ~= false
   local title = opts.title or "Map"
 
@@ -545,6 +734,7 @@ function M.render(rect, opts)
   else
     rx, ry, rw, rh = rect.x, rect.y, rect.w, rect.h
   end
+  local pane_x, pane_y = rx, ry
 
   if show_border then
     ui.box(rect, "single", title)
@@ -557,11 +747,14 @@ function M.render(rect, opts)
   local minimap = plugin.get("minimap")
   local mapper = plugin.get("mapper")
   local roominfo = plugin.get("roominfo")
+  local view_map = resolve_native_map()
+  local native_view_available = view_map and (type(view_map.view) == "function"
+    or type(view_map.rooms_in_box) == "function")
 
   local next_text = minimap and minimap.next_steps_text and minimap.next_steps_text()
 
   -- Keep the preview available even before a Room.Map packet arrives.
-  if not minimap or not minimap.has_map() then
+  if (not minimap or not minimap.has_map()) and not native_view_available then
     local map_height = rh - (next_text and 1 or 0)
     if mapper then
       if next_text then
@@ -582,13 +775,13 @@ function M.render(rect, opts)
   end
 
   -- Get minimap data
-  local minimap_lines = minimap.get_map_lines()
-  if #minimap_lines == 0 then
+  local minimap_lines = minimap and minimap.has_map() and minimap.get_map_lines() or {}
+  if #minimap_lines == 0 and not native_view_available then
     ui.text(ui.rect(rx, ry, rw, 1), "No minimap")
     return
   end
 
-  local player_pos = minimap.get_player_position()
+  local player_pos = minimap and minimap.has_map() and minimap.get_player_position() or nil
   local current_room_id = mapper and mapper.current_room() and mapper.current_room().id
 
   -- roominfo is the sole GMCP Room.* subscriber and mapper seeds itself from
@@ -786,9 +979,17 @@ function M.render(rect, opts)
   local info_height = math.min(#info_lines, rh)
   local map_area_height = rh - info_height
 
-  local overlay = build_known_overlay(minimap_lines, player_pos, position_to_room,
-                                      mapper, current_room_id, rw, map_area_height)
-  local grid_lines = overlay and overlay.lines or base_lines
+  local native_view = native_view_available
+    and build_native_view(mapper, rw, map_area_height) or nil
+  if not native_view and #minimap_lines == 0 then
+    if mapper then mapper.render(rect, opts)
+    elseif map_area_height > 0 then ui.text(ui.rect(rx, ry, rw, 1), "No map data") end
+    return
+  end
+  local overlay = not native_view and build_known_overlay(minimap_lines, player_pos,
+    position_to_room, mapper, current_room_id, rw, map_area_height) or nil
+  local grid_lines = native_view and native_view.lines
+    or overlay and overlay.lines or base_lines
   local grid_positions = overlay and overlay.position_to_room or position_to_room
   local output_lines = {}
   max_width = 0
@@ -797,11 +998,21 @@ function M.render(rect, opts)
     local colored_line = ""
     for col_idx = 1, #line do
       local char = line:sub(col_idx, col_idx)
-      local kind = overlay and overlay.overlay_cells[cell_key(row_idx, col_idx)] or nil
-      if kind == "room" then
+      local kind = native_view and native_view.kinds[row_idx]
+        and native_view.kinds[row_idx][col_idx]
+        or overlay and overlay.overlay_cells[cell_key(row_idx, col_idx)] or nil
+      if kind == "current" then
+        colored_line = colored_line .. colorize(char, colors.current_fg, colors.current_bg)
+      elseif kind == "room" then
         colored_line = colored_line .. colorize(char, colors.known_fg, nil)
       elseif kind == "corridor" then
         colored_line = colored_line .. colorize(char, colors.known_corridor_fg, nil)
+      elseif kind == "special" then
+        colored_line = colored_line .. colorize(char, colors.special_fg, nil)
+      elseif kind == "cross_z" then
+        colored_line = colored_line .. colorize(char, colors.cross_z_fg, nil)
+      elseif kind == "cross_area" then
+        colored_line = colored_line .. colorize(char, colors.cross_area_fg, nil)
       elseif char == " " then
         colored_line = colored_line .. " "
       else
@@ -820,6 +1031,16 @@ function M.render(rect, opts)
   local map_height = #output_lines
   local y_offset = math.max(0, math.floor((map_area_height - map_height) / 2))
   local x_offset = math.max(0, math.floor((rw - max_width) / 2))
+
+  if native_view and local_pass then
+    for key, room_id in pairs(native_view.room_cells) do
+      if room_id ~= native_view.current_ext then
+        local row, col = key:match("^(%d+),(%d+)$")
+        pointer_targets[cell_key(ry + y_offset + tonumber(row) - 1 - pane_y,
+          rx + x_offset + tonumber(col) - 1 - pane_x)] = room_id
+      end
+    end
+  end
 
   -- Render map (centered in map area)
   for i, line in ipairs(output_lines) do
@@ -873,6 +1094,32 @@ local function handle_command(args)
     settings.show_known = value == "on"
     print("[mapview] Known-room overlay: " .. (settings.show_known and "ON" or "OFF"))
 
+  elseif cmd == "pan" then
+    local dx, dy = tonumber(args[2]), tonumber(args[3])
+    if not dx or not dy or dx ~= math.floor(dx) or dy ~= math.floor(dy) then
+      print("[mapview] Usage: /mapview pan <dx> <dy>")
+      return
+    end
+    M.pan(dx, dy)
+    print("[mapview] View panned to " .. viewport.dx .. "," .. viewport.dy)
+
+  elseif cmd == "floor" then
+    local value = args[2]
+    local delta
+    if value == "up" or value == "+" then delta = 1
+    elseif value == "down" or value == "-" then delta = -1
+    else delta = tonumber(value) end
+    if not delta or delta ~= math.floor(delta) then
+      print("[mapview] Usage: /mapview floor up|down|<delta>")
+      return
+    end
+    M.change_floor(delta)
+    print("[mapview] Floor offset: " .. viewport.floor)
+
+  elseif cmd == "recenter" then
+    M.recenter()
+    print("[mapview] View recentered")
+
   elseif cmd == "status" or cmd == "debug" then
     print("[mapview] Settings:")
     print("  Mob colors: " .. (settings.show_mobs and "ON" or "OFF"))
@@ -881,6 +1128,8 @@ local function handle_command(args)
     print("  Waypoint colors: " .. (settings.show_waypoints and "ON" or "OFF"))
     print("  Unmapped colors: " .. (settings.show_unmapped and "ON" or "OFF"))
     print("  Known-room overlay: " .. (settings.show_known and "ON" or "OFF"))
+    print("  Pan: " .. viewport.dx .. "," .. viewport.dy)
+    print("  Floor offset: " .. viewport.floor)
 
     local minimap = plugin.get("minimap")
     local mapper = plugin.get("mapper")
@@ -971,6 +1220,9 @@ local function handle_command(args)
     print("  /mapview waypoints - Toggle waypoint highlighting")
     print("  /mapview unmapped  - Toggle unmapped room coloring")
     print("  /mapview known on|off - Show or hide stored rooms beyond the MUD map")
+    print("  /mapview pan <dx> <dy> - Pan the stored-map viewport")
+    print("  /mapview floor up|down|<delta> - Switch the displayed floor")
+    print("  /mapview recenter  - Return to the current room and floor")
     print("  /mapview status    - Show current settings")
   end
 end
@@ -982,6 +1234,10 @@ end
 function M.on_load()
   native_map_resolution_attempted = false
   cached_virtual_flag = nil
+  native_map = nil
+  viewport = { dx = 0, dy = 0, floor = 0 }
+  pointer_targets = {}
+  pointer_down = nil
   -- Load settings
   store.load()
   local data = store.get()
@@ -994,7 +1250,7 @@ function M.on_load()
   if command then
     local id, err = command.register({
       name = "/mapview",
-      usage = "/mapview [mobs|players|freshness|waypoints|unmapped|known on|off|status]",
+      usage = "/mapview [mobs|players|freshness|waypoints|unmapped|known on|off|pan|floor|recenter|status]",
       summary = "Hybrid minimap/mapper visualization",
       description = "Draws the MUD's own minimap with mapper data overlaid: "
         .. "mob and player coloring, room freshness, waypoint highlighting and "
@@ -1020,6 +1276,8 @@ function M.on_load()
 end
 
 function M.on_unload()
+  pointer_targets = {}
+  pointer_down = nil
   -- Save settings
   store.set({settings = settings})
   store.save()
@@ -1037,6 +1295,59 @@ end
 --------------------------------------------------------------------------------
 -- Public API
 --------------------------------------------------------------------------------
+
+function M.pan(dx, dy)
+  dx, dy = tonumber(dx), tonumber(dy)
+  if not dx or not dy or dx ~= math.floor(dx) or dy ~= math.floor(dy) then
+    return nil, "pan offsets must be integers"
+  end
+  viewport.dx, viewport.dy = viewport.dx + dx, viewport.dy + dy
+  pointer_down = nil
+  return true
+end
+
+function M.change_floor(delta)
+  delta = tonumber(delta)
+  if not delta or delta ~= math.floor(delta) then
+    return nil, "floor delta must be an integer"
+  end
+  viewport.floor = viewport.floor + delta
+  pointer_down = nil
+  return true
+end
+
+function M.recenter()
+  viewport.dx, viewport.dy, viewport.floor = 0, 0, 0
+  pointer_down = nil
+  return true
+end
+
+function M.viewport_state()
+  return { dx = viewport.dx, dy = viewport.dy, floor = viewport.floor }
+end
+
+function M.on_pointer(event)
+  if type(event) ~= "table" then return false end
+  if event.kind == "cancel" then pointer_down = nil; return false end
+  if event.button ~= "left" then return false end
+  local key = cell_key(tonumber(event.y) or -1, tonumber(event.x) or -1)
+  local room_id = event.inside ~= false and pointer_targets[key] or nil
+  if event.kind == "down" then
+    pointer_down = room_id and { key = key, room_id = room_id } or nil
+    return pointer_down ~= nil
+  end
+  if event.kind ~= "up" then return false end
+  local pressed = pointer_down
+  pointer_down = nil
+  if not pressed or pressed.key ~= key or pressed.room_id ~= room_id then return false end
+  local mapper = plugin.get("mapper")
+  if mapper and type(mapper.walk_to_room) == "function" then
+    pcall(mapper.walk_to_room, room_id, { avoid_locked = true })
+  elseif mapper and type(mapper.go_to_room) == "function" then
+    pcall(mapper.go_to_room, room_id, { avoid_locked = true })
+  end
+  return true
+end
 
 -- Get current settings
 function M.get_settings()
