@@ -5,6 +5,8 @@
 -- The first native load imports mapper.json without deleting it and records a
 -- completion marker in map metadata. Native persistence requires the Map API
 -- merged through lundmark/lera#140 and its async writer follow-up #141.
+-- Travel, locks, and weights use Mapper v2 Phase 2 from lundmark/lera#145;
+-- older clients retain mapping and waypoints and report that travel is absent.
 
 local M = {}
 M.name = "mapper"
@@ -13,6 +15,9 @@ M.priority = 60
 
 local MAP_STORE_UNAVAILABLE = "map store unavailable (needs a Lera build with "
   .. "the native map module); using legacy mapper.json"
+local PATHFINDING_UNAVAILABLE = "pathfinding needs a Lera build with map.path "
+  .. "(Mapper v2 phase 2)"
+local MAP_EDIT_UNAVAILABLE = "locks and weights need a Lera build with Mapper v2 phase 2"
 
 -- The global can appear after this module is required. Resolve it at lifecycle
 -- and use boundaries instead of permanently capturing the load-time value.
@@ -1578,6 +1583,321 @@ end
 -- Command handler (/map commands)
 --------------------------------------------------------------------------------
 
+local function room_store_id(room_id)
+  if not native_map then return nil, PATHFINDING_UNAVAILABLE end
+  local ext_id = tostring(room_id)
+  local store_id, _, err = resolve_live_store_room(ext_id)
+  if err then return nil, tostring(err) end
+  if not store_id then return nil, "room " .. ext_id .. " is not in the native map" end
+  return store_id
+end
+
+local function route_room_ext_id(store_id)
+  local ext_id = store_ext_by_id[store_id]
+  if ext_id ~= nil and ext_id ~= "" then return tostring(ext_id) end
+
+  local ok, stored, err = pcall(native_map.get_room, store_id)
+  if not ok then return nil, tostring(stored) end
+  if stored == nil and err ~= nil then return nil, tostring(err) end
+  if not stored or stored.ext_id == nil or stored.ext_id == "" then
+    return nil, "route crosses map room " .. tostring(store_id)
+      .. " with no external id"
+  end
+  ext_id = tostring(stored.ext_id)
+  store_ext_by_id[store_id] = ext_id
+  return ext_id
+end
+
+-- A native route may still cross rows deliberately omitted from mapper's
+-- working graph. This includes learned shared-id VR rooms, name-ignored rooms,
+-- and authoritative no_explorer rooms whose shared-store row is foreign and
+-- therefore cannot be deleted. Never hand such a route to speedwalk.
+local function validate_route_rooms(route)
+  if type(route.rooms) ~= "table" or #route.rooms == 0 then
+    return nil, "native route did not include its room sequence"
+  end
+  for _, store_id in ipairs(route.rooms) do
+    local ext_id, ext_err = route_room_ext_id(store_id)
+    if not ext_id then return nil, ext_err end
+    if shared_id_rooms[ext_id] then
+      return nil, "route crosses suppressed shared-id VR room " .. ext_id
+    end
+    local room_id = numeric_ext_id(ext_id)
+    if not room_id or not map.rooms[room_id] then
+      return nil, "route crosses unavailable room " .. ext_id
+    end
+  end
+  return true
+end
+
+local function native_route(from_store, to_store, opts)
+  local ok, route, err = pcall(native_map.path, from_store, to_store, opts)
+  if not ok then return nil, tostring(route) end
+  if not route then
+    if err then return nil, tostring(err) end
+    return nil, "no route (unreachable or over path limits)"
+  end
+  local valid, validation_err = validate_route_rooms(route)
+  if not valid then return nil, validation_err end
+  return route
+end
+
+-- Find a native lowest-cost route between two mapper/GMCP room IDs.  Native
+-- row IDs never escape this boundary: every call revalidates the external ID,
+-- because SQLite row IDs can be reused after a deletion.
+function M.path(from_room_id, to_room_id, opts)
+  ensure_character_context()
+  maybe_activate_native_map()
+  if not native_map or type(native_map.path) ~= "function" then
+    return nil, PATHFINDING_UNAVAILABLE
+  end
+
+  local from = tonumber(from_room_id)
+  local to = tonumber(to_room_id)
+  if not from or from <= 0 or from ~= math.floor(from)
+      or not to or to <= 0 or to ~= math.floor(to) then
+    return nil, "room ids must be positive integers"
+  end
+  if shared_id_rooms[tostring(from)] or shared_id_rooms[tostring(to)] then
+    return nil, "route includes a suppressed shared-id VR room"
+  end
+  if not map.rooms[from] then
+    local _, hydration_err = hydrate_room_by_ext(from)
+    if hydration_err then return nil, tostring(hydration_err) end
+  end
+  if not map.rooms[to] then
+    local _, hydration_err = hydrate_room_by_ext(to)
+    if hydration_err then return nil, tostring(hydration_err) end
+  end
+  if not map.rooms[from] then return nil, "start room is unknown" end
+  if not map.rooms[to] then return nil, "destination room is unknown" end
+
+  local from_store, from_err = room_store_id(from)
+  if not from_store then return nil, from_err end
+  local to_store, to_err = room_store_id(to)
+  if not to_store then return nil, to_err end
+
+  return native_route(from_store, to_store, opts)
+end
+
+local function sorted_room_matches(matches)
+  table.sort(matches, function(a, b)
+    if a.id ~= b.id then return a.id < b.id end
+    return (a.name or "") < (b.name or "")
+  end)
+  return matches
+end
+
+local function resolve_waypoint(name)
+  local lower = name:lower()
+  local candidates = {}
+  for waypoint, room_id in pairs(map.waypoints) do
+    if waypoint:lower() == lower then
+      candidates[#candidates + 1] = { name = waypoint, room_id = room_id }
+    end
+  end
+  table.sort(candidates, function(a, b) return a.name < b.name end)
+  if #candidates == 0 then return nil end
+  for _, candidate in ipairs(candidates) do
+    if candidate.name == name then return candidate.room_id, candidate.name end
+  end
+  return candidates[1].room_id, candidates[1].name
+end
+
+local function resolve_target(target)
+  if type(target) ~= "string" then return nil, "target is required" end
+  target = target:match("^%s*(.-)%s*$")
+  if target == "" then return nil, "target is required" end
+
+  -- Waypoints intentionally win over numeric IDs and room names.
+  local waypoint_id, waypoint_name = resolve_waypoint(target)
+  if waypoint_id then
+    if shared_id_rooms[tostring(waypoint_id)] then
+      return nil, "waypoint '" .. waypoint_name .. "' points to a suppressed shared-id VR room"
+    end
+    local waypoint_room = map.rooms[waypoint_id]
+    if not waypoint_room then
+      local _, hydration_err = hydrate_room_by_ext(waypoint_id)
+      if hydration_err then
+        return nil, "waypoint '" .. waypoint_name .. "' could not be loaded: "
+          .. tostring(hydration_err)
+      end
+      waypoint_room = map.rooms[waypoint_id]
+    end
+    if not waypoint_room then
+      return nil, "waypoint '" .. waypoint_name .. "' points to an unavailable room"
+    end
+    return waypoint_room
+  end
+
+  if target:match("^%d+$") then
+    local room_id = tonumber(target)
+    if not room_id or room_id <= 0 or room_id ~= math.floor(room_id) then
+      return nil, "invalid room id '" .. target .. "'"
+    end
+    if shared_id_rooms[tostring(room_id)] then
+      return nil, "room " .. target .. " is a suppressed shared-id VR room"
+    end
+    local room = map.rooms[room_id]
+    if not room then
+      local _, hydration_err = hydrate_room_by_ext(room_id)
+      if hydration_err then return nil, tostring(hydration_err) end
+      room = map.rooms[room_id]
+    end
+    if not room then return nil, "unknown room id " .. target end
+    return room
+  end
+
+  local matches = sorted_room_matches(M.find(target))
+  if #matches == 0 then return nil, "unknown target '" .. target .. "'" end
+  local exact = {}
+  local lower = target:lower()
+  for _, room in ipairs(matches) do
+    if room.name:lower() == lower then exact[#exact + 1] = room end
+  end
+  if #exact == 1 then return exact[1] end
+  if #matches == 1 then return matches[1] end
+  return nil, "target name is ambiguous", matches
+end
+
+-- Resolve a waypoint, GMCP/external room ID, or room name and route from the
+-- current room.  Ambiguity is returned as the third value for UI callers.
+function M.find_path(target, opts)
+  ensure_character_context()
+  if not map.current_room_id or not map.rooms[map.current_room_id] then
+    return nil, "no current room"
+  end
+  local destination, err, matches = resolve_target(target)
+  if not destination then return nil, err, matches end
+  local route, route_err = M.path(map.current_room_id, destination.id, opts)
+  if not route then return nil, route_err end
+  return route, destination
+end
+
+local function area_label(room)
+  local area = room.area or "unknown area"
+  local layer = room.layer or "unknown"
+  if layer ~= "default" then return area .. ", layer " .. layer end
+  return area
+end
+
+local function print_room_matches(matches)
+  print("[mapper] Several rooms match; choose a room id:")
+  for i, room in ipairs(matches) do
+    if i > 10 then
+      print("  ... and " .. (#matches - 10) .. " more")
+      break
+    end
+    print(string.format("  %d. id=%d  %s  [%s]", i, room.id,
+      room.name, area_label(room)))
+  end
+  print("[mapper] Use /map go <id> to choose the destination")
+end
+
+local function print_route(route)
+  print("[mapper] Route: " .. table.concat(route.steps or {}, " "))
+end
+
+local function parse_go_args(args)
+  local target_parts = {}
+  local opts = { avoid_locked = true }
+  local show = false
+  for i = 2, #args do
+    local value = args[i]
+    if value == "--locked" then opts.avoid_locked = false
+    elseif value == "--show" then show = true
+    elseif value:sub(1, 2) == "--" then
+      return nil, nil, "unknown option " .. value
+    else target_parts[#target_parts + 1] = value end
+  end
+  if #target_parts == 0 then return nil, nil, "target is required" end
+  return table.concat(target_parts, " "), opts, nil, show
+end
+
+local function handle_go_command(args)
+  local target, opts, parse_err, show = parse_go_args(args)
+  if not target then
+    print("[mapper] Usage: /map go <target> [--locked] [--show]"
+      .. (parse_err and " (" .. parse_err .. ")" or ""))
+    return
+  end
+  local route, destination, matches = M.find_path(target, opts)
+  if not route then
+    if matches then print_room_matches(matches)
+    else print("[mapper] Cannot route to '" .. target .. "': " .. tostring(destination)) end
+    return
+  end
+  local count = #(route.steps or {})
+  if count == 0 then
+    print("[mapper] Already at " .. destination.name .. " (id=" .. destination.id .. ")")
+    return
+  end
+  print(string.format("[mapper] %s (id=%d): %d steps, cost %s",
+    destination.name, destination.id, count, tostring(route.cost or "?")))
+  if show then print_route(route); return end
+
+  local speedwalk = plugin and plugin.get and plugin.get("speedwalk") or nil
+  if not speedwalk or type(speedwalk.run_commands) ~= "function" then
+    print_route(route)
+    print("[mapper] Speedwalk is not loaded; route shown but no commands were sent")
+    return
+  end
+  local ok, err = speedwalk.run_commands(route.steps, { source = "mapper" })
+  if not ok then print("[mapper] Walk not started: " .. tostring(err)) end
+end
+
+local function current_store_id_for_edit()
+  maybe_activate_native_map()
+  if not native_map then return nil, MAP_EDIT_UNAVAILABLE end
+  if not map.current_room_id or not map.rooms[map.current_room_id] then
+    return nil, "no current room"
+  end
+  return room_store_id(map.current_room_id)
+end
+
+local function mutate_current(kind, value, dir)
+  local store_id, resolve_err = current_store_id_for_edit()
+  if not store_id then return nil, resolve_err end
+  local setter
+  if kind == "locked" then
+    if dir then setter = native_map.set_exit_locked
+    else setter = native_map.set_room_locked end
+  else
+    if dir then setter = native_map.set_exit_weight
+    else setter = native_map.set_room_weight end
+  end
+  if type(setter) ~= "function" then return nil, MAP_EDIT_UNAVAILABLE end
+  local ok, result, err
+  if dir then ok, result, err = pcall(setter, store_id, normalize_dir(dir), value)
+  else ok, result, err = pcall(setter, store_id, value) end
+  if not ok then return nil, tostring(result) end
+  if not result then return nil, tostring(err or "native map operation failed") end
+  advance_store_version()
+  return true
+end
+
+local function handle_lock_command(locked, dir)
+  local ok, err = mutate_current("locked", locked, dir)
+  if not ok then
+    print("[mapper] Could not " .. (locked and "lock" or "unlock") .. ": " .. err)
+    return
+  end
+  local subject = dir and ("exit " .. normalize_dir(dir)) or "current room"
+  print("[mapper] " .. subject .. (locked and " locked" or " unlocked"))
+end
+
+local function handle_weight_command(value, dir)
+  local weight = tonumber(value)
+  if not weight or weight < 1 or weight ~= math.floor(weight) then
+    print("[mapper] Usage: /map weight <positive integer> [dir]")
+    return
+  end
+  local ok, err = mutate_current("weight", weight, dir)
+  if not ok then print("[mapper] Could not set weight: " .. err); return end
+  local subject = dir and ("exit " .. normalize_dir(dir)) or "current room"
+  print("[mapper] " .. subject .. " weight set to " .. weight)
+end
+
 local function handle_map_command(args)
   local cmd = args[1] or "help"
 
@@ -1604,6 +1924,18 @@ local function handle_map_command(args)
 
   elseif cmd == "resync" then
     print("[mapper] Resync is unnecessary - GMCP exit destinations keep the map in sync")
+
+  elseif cmd == "go" then
+    handle_go_command(args)
+
+  elseif cmd == "lock" then
+    handle_lock_command(true, args[2])
+
+  elseif cmd == "unlock" then
+    handle_lock_command(false, args[2])
+
+  elseif cmd == "weight" then
+    handle_weight_command(args[2], args[3])
 
   elseif cmd == "wp" or cmd == "waypoint" then
     local name = args[2]
@@ -1709,22 +2041,42 @@ local function handle_map_command(args)
     end
 
   elseif cmd == "find" then
-    local pattern = args[2]
+    local pattern = #args > 1 and table.concat(args, " ", 2) or nil
     if not pattern then
       print("[mapper] Usage: /map find <name>")
     else
-      local results = M.find(pattern)
+      local results = sorted_room_matches(M.find(pattern))
       if #results == 0 then
         print("[mapper] No rooms matching '" .. pattern .. "'")
       else
         print("[mapper] Found " .. #results .. " rooms:")
+        local find_from_store
+        if native_map and type(native_map.path) == "function"
+            and map.current_room_id and map.rooms[map.current_room_id] then
+          find_from_store = room_store_id(map.current_room_id)
+        end
         for i, room in ipairs(results) do
           if i > 10 then
             print("  ... and " .. (#results - 10) .. " more")
             break
           end
-          print("  " .. room.name .. " (id=" .. room.id .. ") " .. room.layer)
+          local reachability = ""
+          if find_from_store then
+            local to_store = room_store_id(room.id)
+            local route = to_store and native_route(find_from_store, to_store)
+            if route then
+              reachability = string.format(" - %d steps, cost %s",
+                #(route.steps or {}), tostring(route.cost or "?"))
+            else
+              reachability = " - unreachable"
+            end
+          end
+          -- Keep the long-standing "name (id=) layer" prefix so existing
+          -- users can scan the list as before; area and route data are suffixes.
+          print(string.format("  %s (id=%d) %s [area=%s]%s", room.name,
+            room.id, room.layer or "unknown", room.area or "unknown", reachability))
         end
+        print("[mapper] Use /map go <id> to travel")
       end
     end
 
@@ -1733,10 +2085,15 @@ local function handle_map_command(args)
     print("  /map                    - mapping is always on (GMCP)")
     print("  /map status             - show current room info")
     print("  /map resync             - unnecessary now, kept for old habits")
+    print("  /map go <target> [--locked] [--show] - route to waypoint, room id, or name")
     print("  /map wp <name>          - set waypoint here")
     print("  /map wps                - list waypoints")
     print("  /map delwp <name>       - delete waypoint")
-    print("  /map find <name>        - search rooms by name")
+    print("  /map find <name>        - search rooms by name and show route costs")
+    print("  /map lock [dir]         - lock the current room or one of its exits")
+    print("  /map unlock [dir]       - unlock the current room or exit")
+    print("  /map weight <n> [dir]   - set current room or exit traversal weight")
+    print("                           (explicitly edits the shared store, even for foreign rooms)")
     print("  /map virtual/unvirtual  - mark room as virtual")
     print("  /map vr help            - explain conservative VR detection and suppression")
     print("  /map vr                 - list learned shared-id VR rooms for this character")
@@ -2535,10 +2892,12 @@ local function register_command()
   -- or /mapper: those have no space after "/map".
   local id, err = command.register({
     name = "/map",
-    usage = "/map [status|wp <name>|wps|delwp <name>|stats|find <name>|"
-      .. "vr [forget <id>|purge <id> confirm]|clear]",
-    summary = "Room mapping and waypoints",
-    description = "Tracks GMCP rooms and named waypoints. Room.Info.no_explorer "
+    usage = "/map [status|go <target> [--locked] [--show]|wp <name>|wps|"
+      .. "delwp <name>|find <name>|lock [dir]|unlock [dir]|weight <n> [dir]|"
+      .. "stats|vr [forget <id>|purge <id> confirm]|clear]",
+    summary = "Room mapping, pathfinding, and waypoints",
+    description = "Tracks GMCP rooms, finds weighted routes, and hands travel to "
+      .. "speedwalk. An active speedwalk is never replaced. Room.Info.no_explorer "
       .. "is authoritative per frame as integer 0/1; missing fields use conservative "
       .. "best-effort client-side shared-ID detection.",
     accepts_args = true,
@@ -2547,7 +2906,8 @@ local function register_command()
       for word in tostring(args or ""):gmatch("%S+") do
         words[#words + 1] = word
       end
-      handle_map_command(words)
+      local ok, handler_err = pcall(handle_map_command, words)
+      if not ok then print("[mapper] Command failed: " .. tostring(handler_err)) end
     end,
   })
   if id then

@@ -49,7 +49,13 @@ alias = {
   remove = function() return true end,
 }
 
-mud = { send = function() end }
+local sent = {}
+mud = { send = function(command) sent[#sent + 1] = command end }
+local scheduled
+timer = {
+  after = function(_, fn) scheduled = fn; return 1 end,
+  cancel = function() scheduled = nil end,
+}
 
 local real_print = print
 print = function() end
@@ -131,6 +137,36 @@ local ok_valid_nil, valid_nil_result = pcall(sw.is_valid_target, nil)
 check("is_valid_target does not error on nil and returns false",
   ok_valid_nil and valid_nil_result == false,
   tostring(ok_valid_nil) .. "/" .. tostring(valid_nil_result))
+
+-- ---- explicit command hand-off uses the existing queue ---------------------
+sent = {}
+sw.set_delay(10)
+local run_ok, run_err = sw.run_commands({"n", "open gate", "e"})
+check("run_commands accepts an explicit command array", run_ok == true, run_err)
+check("run_commands sends the first command through the queue",
+  sent[1] == "n" and sw.is_walking() and sw.queue_length() == 2,
+  table.concat(sent, ",") .. "/" .. sw.queue_length())
+local busy_ok, busy_err = sw.run_commands({"s"})
+check("run_commands refuses to replace an active walk",
+  busy_ok == nil and busy_err == "a speedwalk is already running", busy_err)
+while scheduled do
+  local callback = scheduled
+  scheduled = nil
+  callback()
+end
+check("run_commands preserves queue order and completes",
+  table.concat(sent, "|") == "n|open gate|e" and not sw.is_walking(),
+  table.concat(sent, "|") .. "/" .. tostring(sw.is_walking()))
+
+local invalid_ok, invalid_err = sw.run_commands({"n", ""})
+check("run_commands rejects empty command strings",
+  invalid_ok == nil and invalid_err == "command 2 must be a non-empty string", invalid_err)
+local sparse_ok = sw.run_commands({[1] = "n", [3] = "s"})
+check("run_commands rejects sparse arrays", sparse_ok == nil)
+local empty_ok = sw.run_commands({})
+check("run_commands rejects an empty route", empty_ok == nil)
+local options_ok = sw.run_commands({"n"}, "bad")
+check("run_commands validates options", options_ok == nil)
 
 if failures > 0 then
   print(failures .. " FAILURE(S)")

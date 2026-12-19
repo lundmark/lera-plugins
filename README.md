@@ -546,7 +546,7 @@ events or payloads for a plugin to consume.
 | `guild_druid` | `/dauto`, `/resetgxp` | Druid guild utilities |
 | `guild_viking` | `/vik`, `resetvikxp` | Vikings guild: guild state over MIP and GMCP (`Guild.Settlement` keys only so far; see guild sources below), a 12-page tab-bar pane (`/vik <page>` or `/vik page <key>`), popup board overlays (`/vik map\|sea\|voyage\|cityplan\|war`), detached-page parity (`/vik pop <page>`), map pathfinding with point-of-interest travel and mission/errand dispatch (always available, no setting), and three client-side automations (auto-trade, auto-raid, auto-voyage; see below), which ship off by default |
 | `kill_trigger` | `/killers` | Combat automation triggers |
-| `mapper` | `/map` | Incremental native room graph from GMCP Room.Info, waypoints, name search |
+| `mapper` | `/map` | Incremental native room graph, weighted pathfinding/travel, waypoints, locks and name search |
 | `mapview` | `/mapview` | MUD minimap plus stored known-room overlay |
 | `mercenary` | *(none)* | Mercenary management |
 | `minimap` | `/minimap` | Compact minimap overlay |
@@ -554,6 +554,29 @@ events or payloads for a plugin to consume.
 | `roominfo` | *(none)* | Room information display |
 | `speedwalk` | `/speedwalk`, `.` `..` `.,` `.place` | Speedwalk path management |
 | `stats_window` | *(none)* | Statistics window UI |
+
+### Mapper travel
+
+Mapper v2 Phase 2 uses the native `map.path` API from
+[lundmark/lera#145](https://github.com/lundmark/lera/pull/145). Older Lera builds
+continue mapping rooms and managing waypoints; travel, locks, and weights report
+a concise compatibility message instead of failing the plugin.
+
+`/map go <target>` resolves a waypoint name first (case-insensitively), then a
+numeric GMCP room ID, then a case-insensitive room-name search. A unique exact
+name wins; ambiguous names are listed with IDs for `/map go <id>`. Add
+`--locked` to permit locked rooms/exits and `--show` to print the commands
+without walking. Mapper hands commands to speedwalk's existing delayed queue and
+refuses to replace an active walk. If speedwalk is absent, it prints the route
+and sends nothing.
+
+`/map find <name>` includes room ID, area, reachability, step count, and cost for
+up to ten displayed matches. `/map lock [dir]`, `/map unlock [dir]`, and
+`/map weight <positive integer> [dir]` edit the current room or one of its exits.
+These are explicit user edits to the shared native map store, including when the
+current room is owned by another plugin rather than mapper.
+Existing `/map wp`, `/map wps`, and `/map delwp` commands remain available in
+both native and legacy modes.
 
 ### Out-of-combat push notifications
 

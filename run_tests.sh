@@ -85,6 +85,7 @@ LERA_ROOT=$lera_root "$luajit" tests/mapper_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/mapper_store_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/mapper_store_vr_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/mapper_fallback_test.lua
+LERA_ROOT=$lera_root "$luajit" tests/mapper_phase2_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/mapview_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/mapview_overlay_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/autostepper_test.lua
