@@ -169,14 +169,14 @@ end
 --              lall loads *.c and uall recompiles loaded objects, so a folder
 --              of data files has nothing for either to do. Sending to every
 --              folder spent the whole budget on encyclopedia pages.
---   MAX_DEPTH  how far down the walk goes at all.
+-- There is no separate depth limit: the scan and command budgets bound the
+-- work even in deeply nested trees.
 --
 -- The commands are PACED, one per SEND_GAP_MS, from a queue. They used to go
 -- out in a single burst: hundreds of commands in one instant, most of them
 -- dropped by the MUD's command queue, and the output a wall of spam.
 local MAX_DIRS = 200
 local MAX_SCAN = 2000
-local MAX_DEPTH = 8
 local SEND_GAP_MS = 500
 
 -- { cmd, root, scanned, queued, sent, queue, outstanding, timer, stopped,
@@ -233,7 +233,7 @@ local function enqueue(path)
   if not walk.timer then walk.timer = timer.after(0, pump) end
 end
 
-local function visit(path, depth)
+local function visit(path)
   if not walk or walk.stopped then return end
   if walk.scanned >= MAX_SCAN then
     walk.stopped = true
@@ -247,15 +247,9 @@ local function visit(path, depth)
   local function on_listing(entry)
     if not walk or not entry or entry.error then return end
     if has_code(entry) then enqueue(path) end
-    if depth >= MAX_DEPTH then
-      if entry.dirs and #entry.dirs > 0 then
-        walk.reason = walk.reason or ("depth " .. MAX_DEPTH .. " reached; deeper folders skipped")
-      end
-      return
-    end
     for i = 1, #(entry.dirs or {}) do
       local child = protocol.resolve(entry.dirs[i], path, protocol.home())
-      if child then visit(child, depth + 1) end
+      if child then visit(child) end
     end
   end
 
@@ -290,7 +284,7 @@ function M.run_recursive(cmd, root)
   end
   walk = { cmd = cmd, root = root, scanned = 0, queued = 0, sent = 0,
            queue = {}, outstanding = 0 }
-  visit(root, 1)
+  visit(root)
   if walk and not walk.timer then walk.timer = timer.after(0, pump) end
   return true
 end
