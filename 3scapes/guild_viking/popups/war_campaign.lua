@@ -478,7 +478,7 @@ local function on_click(wm, c, r)
       local unit = selected.id
       selected = nil
       queue = {}
-      mud.send(unit == "A" and "vcampaign hold" or "vcampaign clear")
+      mud.send(unit == "A" and "vcampaign hold" or ("vcampaign clear " .. unit))
     else
       queue[#queue + 1] = { c = c, r = r, sq = sq }
       mud.send("vcampaign queue " .. selected.id .. " " .. sq)

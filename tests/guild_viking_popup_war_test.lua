@@ -452,6 +452,21 @@ check("clicking own tile sends 'vcampaign hold'", #send_calls == 1 and send_call
 check("deselect clears the queue status line",
   not find_plain(war_campaign.lines(WIDTH), "Selected A") and not find_plain(war_campaign.lines(WIDTH), "Queued for A"))
 
+-- An ally's own tile clears only that ally's queue: the server's
+-- 'vcampaign clear' without a unit would wipe the host's path too.
+reset_all()
+seed_wmap({
+  dim = 3, town = "Jorvik", rows = { "...", "...", "..." },
+  units = { { id = "A", c = 0, r = 2, size = 10, f = "N" },
+            { id = "F", c = 1, r = 1, size = 10, f = "N", kind = "ally" } },
+})
+for _ = 1, 2 do
+  war_campaign.on_pointer({ kind = "down", x = 0, y = 0, inside = true, button = "left" }, fixed_ctx(1, 1))
+  war_campaign.on_pointer({ kind = "up", x = 0, y = 0, inside = true, button = "left" }, fixed_ctx(1, 1))
+end
+check("clicking an ally's own tile clears only its queue",
+  #send_calls == 1 and send_calls[1] == "vcampaign clear F", send_calls[1])
+
 -- =============================================================================
 -- war_campaign: queue status line prefers the SERVER-echoed queue
 -- (S.war_map.queues[id], fed by WMQ/WMEND) over the local click-echo,

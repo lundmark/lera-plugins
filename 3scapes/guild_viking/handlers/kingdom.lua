@@ -626,6 +626,9 @@ local function write_campaign(parts)
       or tonumber(rec.march_eta) or 0,
     march_at = tonumber(rec.march_at),
     hold_round = tonumber(rec.hold_round),
+    -- march_at is a server timestamp. When it arrives with march_eta, the two
+    -- give the server's clock, so countdowns survive client clock skew.
+    clock_off = (prev_wm and prev_wm.clock_off) or 0,
     -- Guild.Kingdom frames are DELTAS, and these four ride on their own
     -- sibling keys (campaign_terrain / campaign_units / campaign_queue). A
     -- frame carrying only a new `campaign` record -- a turn tick, a march ETA
@@ -658,6 +661,11 @@ local function write_campaign(parts)
     prison = S.prison,
     siege = S.siege,
   }
+
+  local at, eta = tonumber(rec.march_at) or 0, tonumber(rec.march_eta) or 0
+  if parts.campaign ~= nil and at > 0 and eta > 0 then
+    wm.clock_off = (at - eta) - os.time()
+  end
 
   if parts.campaign_terrain ~= nil then
     wm.rows = {}

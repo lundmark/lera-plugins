@@ -287,6 +287,35 @@ info({ campaign = { active = 1, dim = 16, turn = 116, town = "Raudrgard", hold_r
 check("still-marching support explains a stationary host", clock.hint(S.war_map, now)
       == "Holding -- support marching")
 
+-- A server clock 300 s ahead of this client: march_at and march_eta arrive
+-- together, so the countdown follows the server and not the local clock.
+info({ campaign = { active = 1, dim = 16, turn = 117, town = "Raudrgard", hold_round = 0,
+                   march_at = os.time() + 300 + 40, march_eta = 40 } })
+check("clock skew: the countdown uses the server's clock",
+      clock.hint(S.war_map) == "On the march -- next tile in 40s", clock.hint(S.war_map))
+
+-- Once the step is due, the banner leaves the march instead of sitting on 0s.
+check("an elapsed march no longer shows a countdown",
+      clock.hint(S.war_map, os.time() + 60) == "Holding -- 'vcampaign move <sq>'",
+      clock.hint(S.war_map, os.time() + 60))
+
+-- countdown_tick repaints while a countdown runs, then stops once it hits 0.
+local repaints = 0
+ui = ui or {}
+ui.dirty = function() repaints = repaints + 1 end
+local notify = require("notify")
+S.carts = S.carts or {}
+S.war_map.clock_off = 0
+S.war_map.march_at, S.war_map.march_eta = os.time() + 30, 31
+S.war_map.units = { { id = "F", kind = "ally", march_at = os.time() - 5, tc = 1, tr = 0 } }
+notify.countdown_tick()
+check("a running march countdown repaints", repaints == 1, repaints)
+S.war_map.march_at, S.war_map.march_eta = os.time() - 5, 0
+repaints = 0
+notify.countdown_tick()
+notify.countdown_tick()
+check("an elapsed countdown stops forcing repaints", repaints == 0, repaints)
+
 if failures > 0 then
   print("FAILURES: " .. failures)
   os.exit(1)
