@@ -80,6 +80,8 @@ local store_errors = {}
 local last_store_error = nil
 local store_unavailable_message = MAP_STORE_UNAVAILABLE
 local layer_z = {}
+local undo_stack = {}
+local UNDO_LIMIT = 50
 
 local command_id = nil
 local roominfo_callback_id = nil
@@ -111,10 +113,17 @@ local cardinal_offsets = {
   ne = {1, -1}, nw = {-1, -1}, se = {1, 1}, sw = {-1, 1},
 }
 
+local position_offsets = {
+  n = {0, -1, 0}, s = {0, 1, 0}, e = {1, 0, 0}, w = {-1, 0, 0},
+  ne = {1, -1, 0}, nw = {-1, -1, 0}, se = {1, 1, 0}, sw = {-1, 1, 0},
+  u = {0, 0, 1}, d = {0, 0, -1},
+}
+
 -- Normalize long direction names to short form
 local dir_short = {
   north = "n", south = "s", east = "e", west = "w",
   northeast = "ne", northwest = "nw", southeast = "se", southwest = "sw",
+  up = "u", down = "d",
 }
 
 local function normalize_dir(dir)
@@ -194,6 +203,26 @@ local function z_for_layer(area, layer)
   end
   layers[layer] = next_z
   return next_z
+end
+
+local function layer_for_z(area, z)
+  local key = area_key(area)
+  local layers = layer_z[key]
+  if not layers then
+    layers = { default = 0 }
+    layer_z[key] = layers
+  end
+  for name, value in pairs(layers) do
+    if value == z then return name end
+  end
+  local name = z == 0 and "default" or ("z_" .. tostring(z))
+  local suffix = 2
+  while layers[name] ~= nil and layers[name] ~= z do
+    name = "z_" .. tostring(z) .. "_" .. suffix
+    suffix = suffix + 1
+  end
+  layers[name] = z
+  return name
 end
 
 local function virtual_flags(flags, virtual)
@@ -367,6 +396,31 @@ local function numeric_ext_id(ext_id)
   return id
 end
 
+local function manual_exit_user_data(value)
+  local user_data = copy_table(value)
+  if type(user_data) ~= "table" then user_data = {} end
+  if type(user_data.mapper) ~= "table" then user_data.mapper = {} end
+  user_data.mapper.manual = true
+  return user_data
+end
+
+local function is_manual_exit_detail(detail)
+  return type(detail) == "table"
+    and type(detail.user_data) == "table"
+    and type(detail.user_data.mapper) == "table"
+    and detail.user_data.mapper.manual == true
+end
+
+local function exit_detail_from_store(exit)
+  return {
+    command = exit.command,
+    weight = exit.weight,
+    locked = exit.locked,
+    door = exit.door,
+    user_data = copy_table(exit.user_data),
+  }
+end
+
 local function legacy_room_from_store(stored)
   local id = numeric_ext_id(stored.ext_id)
   if not id then return nil end
@@ -377,6 +431,7 @@ local function legacy_room_from_store(stored)
     area = stored.area,
     exits = {},
     connections = {},
+    exit_details = {},
     suppressed_connections = {},
     x = stored.x or 0,
     y = stored.y or 0,
@@ -393,6 +448,7 @@ local function legacy_room_from_store(stored)
     if not target_ext and exit.to then target_ext = store_ext_by_id[exit.to] end
     local target = numeric_ext_id(target_ext)
     if target and target ~= id then room.connections[dir] = target end
+    room.exit_details[dir] = exit_detail_from_store(exit)
   end
   table.sort(room.exits, dir_before)
   return room
@@ -686,7 +742,7 @@ local function room_for_legacy_store(room, previous)
   return stored
 end
 
-local function write_room_to_store(room, error_path)
+local function write_room_to_store(room, error_path, placement_opts)
   error_path = error_path or "room_write"
   if not native_map then
     legacy_all_rooms[room.id] = room_for_legacy_store(room, legacy_all_rooms[room.id])
@@ -775,8 +831,10 @@ local function write_room_to_store(room, error_path)
       and tostring(destination) or false
   end
   local remove_dirs, add_dirs = {}, {}
-  for dir in pairs(existing_exits) do
-    if desired_exits[dir] == nil then remove_dirs[#remove_dirs + 1] = dir end
+  for dir, existing in pairs(existing_exits) do
+    if desired_exits[dir] == nil and not is_manual_exit_detail(existing) then
+      remove_dirs[#remove_dirs + 1] = dir
+    end
   end
   for dir, target_ext in pairs(desired_exits) do
     local existing = existing_exits[dir]
@@ -797,11 +855,24 @@ local function write_room_to_store(room, error_path)
     return store_write_result(error_path, true)
   end
 
+  local placed_info
   local ok, result, batch_err = pcall(native_map.batch, function()
     local id = store_id
     if fields then id = store_must(native_map.upsert_room(fields)) end
     if position_changed then
-      store_must(native_map.set_position(id, room.x or 0, room.y or 0, z))
+      if placement_opts and type(native_map.place) == "function" then
+        local placed, info_or_err = native_map.place(id, room.x or 0, room.y or 0, z,
+          placement_opts)
+        if not placed and info_or_err == "no free position in radius" then
+          store_must(native_map.set_position(id, room.x or 0, room.y or 0, z))
+          placed_info = { x = room.x or 0, y = room.y or 0, z = z, shifted = false }
+        else
+          store_must(placed, info_or_err)
+          placed_info = info_or_err
+        end
+      else
+        store_must(native_map.set_position(id, room.x or 0, room.y or 0, z))
+      end
     end
     for _, dir in ipairs(remove_dirs) do
       store_must(native_map.remove_exit(id, dir))
@@ -810,6 +881,12 @@ local function write_room_to_store(room, error_path)
       local fields_for_exit = { to = native_map.NULL }
       if desired_exits[dir] then
         fields_for_exit = { to_ext = desired_exits[dir] }
+      end
+      local detail = room.exit_details and room.exit_details[dir]
+      if detail then
+        for _, key in ipairs({"command", "weight", "locked", "door", "user_data"}) do
+          if detail[key] ~= nil then fields_for_exit[key] = copy_table(detail[key]) end
+        end
       end
       store_must(native_map.add_exit(id, dir, fields_for_exit))
     end
@@ -820,6 +897,13 @@ local function write_room_to_store(room, error_path)
   end)
   if not ok or result == nil then
     return store_write_result(error_path, false, ok and batch_err or result)
+  end
+
+  if placed_info then
+    room.x, room.y = placed_info.x, placed_info.y
+    z = placed_info.z
+    room.layer = layer_for_z(room.area, z)
+    if room.id == map.current_room_id then map.current_layer = room.layer end
   end
 
   store_id_by_ext[ext_id] = result
@@ -1041,6 +1125,7 @@ local function ensure_character_context()
       end
     end
   end
+  undo_stack = {}
   advance_store_version()
   return true
 end
@@ -1465,6 +1550,7 @@ local function process_room(rid, name, exits, destinations, area, raw)
       area = area,
       exits = {},
       connections = {},
+      exit_details = {},
       suppressed_connections = {},
       x = 0,
       y = 0,
@@ -1479,8 +1565,21 @@ local function process_room(rid, name, exits, destinations, area, raw)
     room.last_seen = lera.time()
   end
 
-  -- Exits and their destinations come straight from Room.Info: there is nothing
-  -- to learn by walking, so no mapping mode and no pending move.
+  -- Manual exits are local graph edits and are deliberately absent from
+  -- Room.Info. Keep a copy across the authoritative server-exit rebuild.
+  local manual_exits = {}
+  for dir, detail in pairs(room.exit_details or {}) do
+    if is_manual_exit_detail(detail) then
+      manual_exits[dir] = {
+        destination = room.connections[dir]
+          or (room.suppressed_connections and room.suppressed_connections[dir]),
+        detail = copy_table(detail),
+      }
+    end
+  end
+
+  -- Server exits and their destinations come straight from Room.Info. Manual
+  -- exits are merged back below, so revisiting a room cannot prune user edits.
   local exit_set = {}
   room.exits = {}
   for _, dir in ipairs(exits or {}) do
@@ -1488,6 +1587,13 @@ local function process_room(rid, name, exits, destinations, area, raw)
     exit_set[short] = true
     table.insert(room.exits, short)
   end
+  for dir in pairs(manual_exits) do
+    if not exit_set[dir] then
+      exit_set[dir] = true
+      table.insert(room.exits, dir)
+    end
+  end
+  table.sort(room.exits, dir_before)
 
   -- Rebuild connections from the snapshot, but delete only what the snapshot
   -- actually contradicts. A destination of 0 means "this exit exists, but the
@@ -1512,6 +1618,10 @@ local function process_room(rid, name, exits, destinations, area, raw)
   end
   room.connections = kept
   room.suppressed_connections = suppressed
+  room.exit_details = room.exit_details or {}
+  for existing_dir in pairs(room.exit_details) do
+    if not exit_set[existing_dir] then room.exit_details[existing_dir] = nil end
+  end
 
   for dir, dest in pairs(destinations or {}) do
     -- A destination of 0 means the server reported the exit but no usable id.
@@ -1530,9 +1640,17 @@ local function process_room(rid, name, exits, destinations, area, raw)
       end
     end
   end
+  for dir, manual in pairs(manual_exits) do
+    if manual.destination and manual.destination ~= rid then
+      room.connections[dir] = manual.destination
+      room.suppressed_connections[dir] = nil
+    end
+    room.exit_details[dir] = manual.detail
+  end
 
   -- Position the room on first sight, relative to where we came from.
   local previous_id = map.current_room_id
+  local placed_relative = false
   if is_new_room and previous_id and previous_id ~= rid then
     local prev = map.rooms[previous_id]
     if prev then
@@ -1557,11 +1675,13 @@ local function process_room(rid, name, exits, destinations, area, raw)
         room.x = prev.x + offset[1]
         room.y = prev.y + offset[2]
         room.layer = prev.layer
+        placed_relative = true
       elseif dir then
         room.layer = prev.layer .. "_" .. dir
         room.x = 0
         room.y = 0
         map.current_layer = room.layer
+        placed_relative = true
       end
     end
   end
@@ -1573,9 +1693,10 @@ local function process_room(rid, name, exits, destinations, area, raw)
   end
 
   -- The native store is authoritative and is updated on every Room.Info
-  -- change. Multiple coordinates may intentionally collide; the store keeps
-  -- every room and mapview resolves a display winner per cell at render time.
-  write_room_to_store(room)
+  -- change. Newly discovered relative rooms use collision-safe spiral
+  -- placement; older native builds retain their set_position behavior.
+  write_room_to_store(room, nil,
+    placed_relative and { resolve = "spiral" } or nil)
   last_room_snapshot = { id = rid, signature = signature }
 end
 
@@ -1795,7 +1916,836 @@ local function print_room_matches(matches)
 end
 
 local function print_route(route)
-  print("[mapper] Route: " .. table.concat(route.steps or {}, " "))
+  local commands = {}
+  for _, step in ipairs(route.steps or {}) do
+    commands[#commands + 1] = type(step) == "table"
+      and (step.command or step.dir) or step
+  end
+  print("[mapper] Route: " .. table.concat(commands, " "))
+end
+
+local function route_commands(route)
+  local commands = {}
+  for _, step in ipairs(route.steps or {}) do
+    local command_text = type(step) == "table" and (step.command or step.dir) or step
+    if type(command_text) ~= "string" or command_text == "" then
+      return nil, "route contains an invalid step"
+    end
+    commands[#commands + 1] = command_text
+  end
+  return commands
+end
+
+local function start_route(route)
+  local commands, command_err = route_commands(route)
+  if not commands then return nil, command_err end
+  if #commands == 0 then return true end
+  local speedwalk = plugin and plugin.get and plugin.get("speedwalk") or nil
+  if not speedwalk or type(speedwalk.run_commands) ~= "function" then
+    return nil, "speedwalk is not loaded"
+  end
+  local ok, err = speedwalk.run_commands(commands, { source = "mapper" })
+  if not ok then return nil, tostring(err or "speedwalk refused the route") end
+  return true
+end
+
+function M.walk_to_room(room_id, opts)
+  local destination = tonumber(room_id)
+  if not destination or destination <= 0 or destination ~= math.floor(destination) then
+    return nil, "destination room id must be a positive integer"
+  end
+  if not map.current_room_id then return nil, "no current room" end
+  local route, err = M.path(map.current_room_id, destination, opts or { avoid_locked = true })
+  if not route then return nil, err end
+  local ok, walk_err = start_route(route)
+  if not ok then return nil, walk_err end
+  return true, route
+end
+
+M.go_to_room = M.walk_to_room
+
+function M.go(target, opts)
+  local route, destination, matches = M.find_path(tostring(target or ""),
+    opts or { avoid_locked = true })
+  if not route then return nil, destination, matches end
+  local ok, err = start_route(route)
+  if not ok then return nil, err end
+  return true, route, destination
+end
+
+--------------------------------------------------------------------------------
+-- Phase 3 map editing
+--------------------------------------------------------------------------------
+
+local edit_reverse_dirs = {
+  n = "s", s = "n", north = "south", south = "north",
+  ne = "sw", sw = "ne", northeast = "southwest", southwest = "northeast",
+  e = "w", w = "e", east = "west", west = "east",
+  se = "nw", nw = "se", southeast = "northwest", northwest = "southeast",
+  u = "d", d = "u", up = "down", down = "up", ["in"] = "out", out = "in",
+}
+
+local function valid_room_id(value)
+  local id = tonumber(value)
+  if not id or id <= 0 or id ~= math.floor(id) then return nil end
+  return id
+end
+
+local function edit_room(value)
+  local id = valid_room_id(value or map.current_room_id)
+  if not id then return nil, "room id must be a positive integer" end
+  local room = map.rooms[id]
+  if not room and native_map then
+    local hydration_err
+    room, hydration_err = hydrate_room_by_ext(id)
+    if hydration_err then return nil, tostring(hydration_err) end
+  end
+  if not room then return nil, "unknown room " .. tostring(id) end
+  return room
+end
+
+local function push_undo(label, revert)
+  undo_stack[#undo_stack + 1] = { label = label, revert = revert }
+  if #undo_stack > UNDO_LIMIT then table.remove(undo_stack, 1) end
+end
+
+local function room_edit_snapshot(room)
+  return {
+    x = room.x, y = room.y, layer = room.layer,
+    store_z = room._store_z, store_layer = room._store_layer,
+    exits = copy_table(room.exits or {}),
+    connections = copy_table(room.connections or {}),
+    suppressed_connections = copy_table(room.suppressed_connections or {}),
+    exit_details = copy_table(room.exit_details or {}),
+  }
+end
+
+local function restore_room_edit(room, snapshot)
+  room.x, room.y, room.layer = snapshot.x, snapshot.y, snapshot.layer
+  room._store_z, room._store_layer = snapshot.store_z, snapshot.store_layer
+  room.exits = copy_table(snapshot.exits)
+  room.connections = copy_table(snapshot.connections)
+  room.suppressed_connections = copy_table(snapshot.suppressed_connections)
+  room.exit_details = copy_table(snapshot.exit_details)
+  if room.id == map.current_room_id then map.current_layer = room.layer or "default" end
+end
+
+local function refresh_stored_room(ext_id, store_id)
+  if not native_map then return end
+  local ok, stored = pcall(native_map.get_room, store_id)
+  if ok and stored then
+    stored_room_by_ext[ext_id] = copy_table(stored)
+    store_id_by_ext[ext_id] = store_id
+    store_ext_by_id[store_id] = ext_id
+    store_flags_by_ext[ext_id] = stored.flags or 0
+  else
+    stored_room_by_ext[ext_id] = nil
+  end
+end
+
+local function collision_in_memory(room, x, y, z)
+  local winner
+  for id, candidate in pairs(map.rooms) do
+    local candidate_z = candidate._store_z
+    if candidate_z == nil then candidate_z = z_for_layer(candidate.area, candidate.layer) end
+    if id ~= room.id and candidate.area == room.area and candidate.x == x
+        and candidate.y == y and candidate_z == z
+        and (winner == nil or id < winner.id) then winner = candidate end
+  end
+  return winner
+end
+
+local function fallback_position(room, store_id, x, y, z, opts)
+  local collided = collision_in_memory(room, x, y, z)
+  local px, py = x, y
+  if collided and not opts.force and not opts.spiral then
+    return nil, "position occupied",
+      { collided_with = collided.id, x = x, y = y, z = z }
+  end
+  if collided and opts.spiral then
+    local found = false
+    local radius = opts.max_radius or 64
+    for distance = 1, radius do
+      for sx = -distance, distance do
+        local ay = distance - math.abs(sx)
+        local first_y, last_y = -ay, ay
+        for sy = first_y, last_y, math.max(1, last_y - first_y) do
+          if not collision_in_memory(room, x + sx, y + sy, z) then
+            px, py, found = x + sx, y + sy, true
+            break
+          end
+        end
+        if found then break end
+      end
+      if found then break end
+    end
+    if not found then return nil, "no free position in radius" end
+  end
+  if native_map then
+    local ok, result, err = pcall(native_map.set_position, store_id, px, py, z)
+    if not ok then return nil, tostring(result) end
+    if not result then return nil, tostring(err or "native map operation failed") end
+  end
+  return true, { x = px, y = py, z = z, shifted = px ~= x or py ~= y,
+    collided_with = (px ~= x or py ~= y) and collided and collided.id or nil }
+end
+
+local function place_room(room, x, y, z, opts)
+  local store_id
+  if native_map then
+    local resolve_err
+    store_id, resolve_err = room_store_id(room.id)
+    if not store_id then return nil, resolve_err end
+  end
+  if native_map and type(native_map.place) == "function" then
+    local place_opts = {}
+    if opts.force then place_opts.force = true end
+    if opts.spiral then place_opts.resolve = "spiral" end
+    if opts.max_radius then place_opts.max_radius = opts.max_radius end
+    local called, placed, info_or_err, collision = pcall(
+      native_map.place, store_id, x, y, z, place_opts)
+    if not called then return nil, tostring(placed) end
+    if not placed then return nil, tostring(info_or_err or "native map operation failed"), collision end
+    return true, info_or_err, store_id
+  end
+  local ok, info, collision = fallback_position(room, store_id, x, y, z, opts)
+  if not ok then return nil, info, collision end
+  return true, info, store_id
+end
+
+local function move_room_impl(room_id, target, opts)
+  ensure_character_context()
+  maybe_activate_native_map()
+  local room, room_err = edit_room(room_id)
+  if not room then return nil, room_err end
+  opts = opts or {}
+  if type(opts) ~= "table" then return nil, "options must be a table" end
+  opts = copy_table(opts)
+  if opts.resolve ~= nil then
+    if opts.resolve ~= "spiral" then return nil, "resolve must be 'spiral'" end
+    opts.spiral = true
+  end
+  if opts.force and opts.spiral then return nil, "force and spiral are mutually exclusive" end
+
+  local current_z = room._store_z
+  if current_z == nil then current_z = z_for_layer(room.area, room.layer) end
+  local x, y, z
+  if type(target) == "string" then
+    local dir = normalize_dir(target:lower())
+    local offset = position_offsets[dir]
+    if not offset then return nil, "unknown movement direction '" .. target .. "'" end
+    x, y, z = room.x + offset[1], room.y + offset[2], current_z + offset[3]
+  elseif type(target) == "table" then
+    if target.dir then
+      return move_room_impl(room.id, target.dir, target)
+    end
+    x, y = tonumber(target.x), tonumber(target.y)
+    z = target.z == nil and current_z or tonumber(target.z)
+    if target.force ~= nil then opts.force = target.force end
+    if target.spiral ~= nil then opts.spiral = target.spiral end
+    if target.resolve ~= nil then
+      if target.resolve ~= "spiral" then return nil, "resolve must be 'spiral'" end
+      opts.spiral = true
+    end
+    if target.max_radius ~= nil then opts.max_radius = target.max_radius end
+    if opts.force and opts.spiral then return nil, "force and spiral are mutually exclusive" end
+  end
+  if not x or not y or not z or x ~= math.floor(x) or y ~= math.floor(y)
+      or z ~= math.floor(z) then
+    return nil, "x, y, and z must be integers"
+  end
+  if opts.force ~= nil and type(opts.force) ~= "boolean" then
+    return nil, "force must be a boolean"
+  end
+  if opts.spiral ~= nil and type(opts.spiral) ~= "boolean" then
+    return nil, "spiral must be a boolean"
+  end
+  if opts.max_radius ~= nil and (type(opts.max_radius) ~= "number"
+      or opts.max_radius < 1 or opts.max_radius > 4096
+      or opts.max_radius ~= math.floor(opts.max_radius)) then
+    return nil, "max_radius must be a positive integer at most 4096"
+  end
+
+  local before = room_edit_snapshot(room)
+  local placed, info, store_id, collision = place_room(room, x, y, z, opts)
+  if not placed then return nil, info, store_id or collision end
+  room.x, room.y = info.x, info.y
+  room._store_z = info.z
+  room.layer = layer_for_z(room.area, info.z)
+  room._store_layer = room.layer
+  if room.id == map.current_room_id then map.current_layer = room.layer end
+  if native_map then
+    refresh_stored_room(tostring(room.id), store_id)
+    advance_store_version()
+  else
+    legacy_all_rooms[room.id] = room_for_legacy_store(room, legacy_all_rooms[room.id])
+    save_map()
+  end
+
+  push_undo("move room " .. room.id, function()
+    if native_map then
+      local live_id, _, resolve_err = resolve_live_store_room(tostring(room.id))
+      if resolve_err then return nil, resolve_err end
+      local old_z = before.store_z
+      if old_z == nil then old_z = z_for_layer(room.area, before.layer) end
+      local called, result, err = pcall(native_map.set_position,
+        live_id, before.x, before.y, old_z)
+      if not called then return nil, tostring(result) end
+      if not result then return nil, tostring(err or "native map operation failed") end
+      refresh_stored_room(tostring(room.id), live_id)
+      advance_store_version()
+    end
+    restore_room_edit(room, before)
+    if not native_map then
+      legacy_all_rooms[room.id] = room_for_legacy_store(room, legacy_all_rooms[room.id])
+      save_map()
+    end
+    return true
+  end)
+  return true, copy_table(info)
+end
+
+-- Supported forms:
+--   move_room({room_id=, x=, y=, z=, force=, spiral=})
+--   move_room(room_id, {x=, y=, z=}, opts)
+--   move_room(room_id, "n", opts)
+--   move_room(nil, x, y, [z], opts)          -- current room
+--   move_room(room_id, x, y, z, opts)        -- specified room
+function M.move_room(...)
+  local argc = select("#", ...)
+  local a, b, c, d, e = ...
+  if type(a) == "table" then
+    return move_room_impl(a.room_id or a.id, a, a)
+  end
+  if a == nil then
+    if type(b) == "table" or type(b) == "string" then
+      return move_room_impl(nil, b, c)
+    end
+    local z, opts = type(d) == "number" and d or nil,
+      type(d) == "table" and d or e
+    return move_room_impl(nil, { x = b, y = c, z = z }, opts)
+  end
+  if type(a) == "string" then
+    if valid_room_id(a) and (type(b) == "table" or type(b) == "string") then
+      return move_room_impl(a, b, c)
+    end
+    return move_room_impl(nil, a, b)
+  end
+  if type(b) == "table" or type(b) == "string" then
+    return move_room_impl(a, b, c)
+  end
+  if type(d) == "number" then
+    return move_room_impl(a, { x = b, y = c, z = d }, e)
+  end
+  if argc >= 3 then
+    return move_room_impl(a, { x = b, y = c }, d)
+  end
+  return nil, "explicit room movement requires a room id and coordinates"
+end
+
+local function add_exit_name(room, dir)
+  for _, value in ipairs(room.exits or {}) do if value == dir then return end end
+  room.exits[#room.exits + 1] = dir
+  table.sort(room.exits, dir_before)
+end
+
+local function remove_exit_name(room, dir)
+  for i = #(room.exits or {}), 1, -1 do
+    if room.exits[i] == dir then table.remove(room.exits, i) end
+  end
+end
+
+local function apply_memory_exit(room, dir, to_id, fields)
+  add_exit_name(room, dir)
+  room.connections[dir] = to_id
+  room.suppressed_connections[dir] = nil
+  room.exit_details = room.exit_details or {}
+  room.exit_details[dir] = copy_table(fields or {})
+end
+
+local function sync_memory_exit_from_stored(room, dir, stored)
+  local exit = stored and stored.exits and stored.exits[dir]
+  if not exit then
+    remove_exit_name(room, dir)
+    room.connections[dir] = nil
+    room.suppressed_connections[dir] = nil
+    if room.exit_details then room.exit_details[dir] = nil end
+    return
+  end
+  local target_ext = exit.to_ext_id
+  if not target_ext and exit.to then target_ext = store_ext_by_id[exit.to] end
+  local target = numeric_ext_id(target_ext)
+  add_exit_name(room, dir)
+  room.connections[dir] = target ~= room.id and target or nil
+  room.suppressed_connections[dir] = nil
+  room.exit_details = room.exit_details or {}
+  room.exit_details[dir] = exit_detail_from_store(exit)
+end
+
+local function remove_memory_exit(room, dir)
+  remove_exit_name(room, dir)
+  room.connections[dir] = nil
+  room.suppressed_connections[dir] = nil
+  if room.exit_details then room.exit_details[dir] = nil end
+end
+
+local function native_exit_snapshot(store_id, dir)
+  local stored, err = native_map.get_room(store_id)
+  if not stored then return nil, err end
+  return copy_table(stored.exits and stored.exits[dir] or nil)
+end
+
+local function exit_write_fields(snapshot)
+  if not snapshot then return nil end
+  local fields = {}
+  if snapshot.to ~= nil then fields.to = snapshot.to
+  elseif snapshot.to_ext_id ~= nil then fields.to_ext = snapshot.to_ext_id
+  else fields.to = native_map.NULL end
+  for _, key in ipairs({"command", "weight", "locked", "door", "user_data"}) do
+    if snapshot[key] ~= nil then fields[key] = copy_table(snapshot[key]) end
+  end
+  return fields
+end
+
+local function restore_native_exits(changes)
+  local function restore_all()
+    for _, change in ipairs(changes) do
+      store_must(native_map.remove_exit(change.store_id, change.dir))
+      if change.before then
+        store_must(native_map.add_exit(change.store_id, change.dir,
+          exit_write_fields(change.before)))
+      end
+    end
+    return true
+  end
+  local called, result, err
+  if type(native_map.batch) == "function" then
+    called, result, err = pcall(native_map.batch, restore_all)
+  else
+    called, result = pcall(restore_all)
+  end
+  if not called then return nil, tostring(result) end
+  if not result then return nil, tostring(err or "native map operation failed") end
+  return true
+end
+
+local function edit_bidirectional(opts)
+  if opts.bidirectional ~= nil then return opts.bidirectional end
+  return not opts.oneway
+end
+
+function M.link_rooms(from_id, dir, to_id, opts)
+  ensure_character_context()
+  maybe_activate_native_map()
+  local from, from_err = edit_room(from_id)
+  if not from then return nil, from_err end
+  local destination, to_err = edit_room(to_id)
+  if not destination then return nil, to_err end
+  if type(dir) ~= "string" or dir == "" then
+    return nil, "direction or command must be non-empty"
+  end
+  opts = opts or {}
+  if type(opts) ~= "table" then return nil, "options must be a table" end
+  if opts.oneway ~= nil and type(opts.oneway) ~= "boolean" then
+    return nil, "oneway must be a boolean"
+  end
+  dir = normalize_dir(dir)
+  local bidirectional = edit_bidirectional(opts)
+  if type(bidirectional) ~= "boolean" then return nil, "oneway must be a boolean" end
+  local reverse = opts.reverse_dir or opts.reverse
+  if reverse and (type(reverse) ~= "string" or reverse == "") then
+    return nil, "reverse_dir must be a non-empty string"
+  end
+  if reverse then reverse = normalize_dir(reverse) end
+  if bidirectional and not reverse then reverse = edit_reverse_dirs[dir] end
+  if bidirectional and not reverse then
+    return nil, "custom bidirectional exit requires reverse_dir"
+  end
+  local fields = {
+    command = opts.command, weight = opts.weight, locked = opts.locked,
+    door = opts.door, user_data = manual_exit_user_data(opts.user_data),
+  }
+  local reverse_fields = {
+    command = opts.reverse_command, weight = opts.weight, locked = opts.locked,
+    door = opts.door, user_data = manual_exit_user_data(opts.user_data),
+  }
+  local from_before = room_edit_snapshot(from)
+  local to_before = room_edit_snapshot(destination)
+  local native_changes = {}
+  local from_store, to_store
+  if native_map then
+    local resolve_err
+    from_store, resolve_err = room_store_id(from.id)
+    if not from_store then return nil, resolve_err end
+    to_store, resolve_err = room_store_id(destination.id)
+    if not to_store then return nil, resolve_err end
+    local snapshot, snapshot_err = native_exit_snapshot(from_store, dir)
+    if snapshot_err then return nil, snapshot_err end
+    if opts.user_data == nil and snapshot and snapshot.user_data ~= nil then
+      fields.user_data = manual_exit_user_data(snapshot.user_data)
+    end
+    native_changes[#native_changes + 1] = { store_id = from_store, dir = dir, before = snapshot }
+    if bidirectional then
+      snapshot, snapshot_err = native_exit_snapshot(to_store, reverse)
+      if snapshot_err then return nil, snapshot_err end
+      if opts.user_data == nil and snapshot and snapshot.user_data ~= nil then
+        reverse_fields.user_data = manual_exit_user_data(snapshot.user_data)
+      end
+      native_changes[#native_changes + 1] = {
+        store_id = to_store, dir = reverse, before = snapshot,
+      }
+    end
+    local native_opts = copy_table(fields)
+    native_opts.bidirectional = bidirectional
+    if reverse then native_opts.reverse_dir = reverse end
+    if opts.reverse_command ~= nil then native_opts.reverse_command = opts.reverse_command end
+    local called, result, second_or_err
+    if type(native_map.link) == "function" then
+      called, result, second_or_err = pcall(native_map.link,
+        from_store, dir, to_store, native_opts)
+    else
+      local function fallback_link()
+        store_must(native_map.add_exit(from_store, dir, {
+          to = to_store, command = fields.command, weight = fields.weight,
+          locked = fields.locked, door = fields.door, user_data = fields.user_data,
+        }))
+        if bidirectional then
+          store_must(native_map.add_exit(to_store, reverse, {
+            to = from_store, command = reverse_fields.command,
+            weight = reverse_fields.weight, locked = reverse_fields.locked,
+            door = reverse_fields.door, user_data = reverse_fields.user_data,
+          }))
+        end
+        return true
+      end
+      if type(native_map.batch) == "function" then
+        called, result, second_or_err = pcall(native_map.batch, fallback_link)
+      else
+        called, result = pcall(fallback_link)
+      end
+    end
+    if not called then return nil, tostring(result) end
+    if not result then return nil, tostring(second_or_err or "native map operation failed") end
+  end
+
+  apply_memory_exit(from, dir, destination.id, fields)
+  if bidirectional then apply_memory_exit(destination, reverse, from.id, reverse_fields) end
+  if native_map then
+    refresh_stored_room(tostring(from.id), from_store)
+    refresh_stored_room(tostring(destination.id), to_store)
+    sync_memory_exit_from_stored(from, dir, stored_room_by_ext[tostring(from.id)])
+    if bidirectional then
+      sync_memory_exit_from_stored(destination, reverse,
+        stored_room_by_ext[tostring(destination.id)])
+    end
+    advance_store_version()
+  else
+    legacy_all_rooms[from.id] = room_for_legacy_store(from, legacy_all_rooms[from.id])
+    legacy_all_rooms[destination.id] = room_for_legacy_store(destination,
+      legacy_all_rooms[destination.id])
+    save_map()
+  end
+  push_undo("link " .. from.id .. " " .. dir, function()
+    if native_map then
+      local restored, restore_err = restore_native_exits(native_changes)
+      if not restored then return nil, restore_err end
+      refresh_stored_room(tostring(from.id), from_store)
+      refresh_stored_room(tostring(destination.id), to_store)
+      advance_store_version()
+    end
+    restore_room_edit(from, from_before)
+    restore_room_edit(destination, to_before)
+    if not native_map then
+      legacy_all_rooms[from.id] = room_for_legacy_store(from, legacy_all_rooms[from.id])
+      legacy_all_rooms[destination.id] = room_for_legacy_store(destination,
+        legacy_all_rooms[destination.id])
+      save_map()
+    end
+    return true
+  end)
+  return true
+end
+
+function M.unlink_rooms(from_id, dir, opts)
+  ensure_character_context()
+  maybe_activate_native_map()
+  local from, from_err = edit_room(from_id)
+  if not from then return nil, from_err end
+  if type(dir) ~= "string" or dir == "" then
+    return nil, "direction or command must be non-empty"
+  end
+  opts = opts or {}
+  if type(opts) ~= "table" then return nil, "options must be a table" end
+  if opts.oneway ~= nil and type(opts.oneway) ~= "boolean" then
+    return nil, "oneway must be a boolean"
+  end
+  dir = normalize_dir(dir)
+  local bidirectional = edit_bidirectional(opts)
+  if type(bidirectional) ~= "boolean" then return nil, "oneway must be a boolean" end
+  local reverse = opts.reverse_dir or opts.reverse
+  if reverse and (type(reverse) ~= "string" or reverse == "") then
+    return nil, "reverse_dir must be a non-empty string"
+  end
+  if reverse then reverse = normalize_dir(reverse) end
+  if bidirectional and not reverse then reverse = edit_reverse_dirs[dir] end
+  if bidirectional and not reverse then
+    return nil, "custom bidirectional exit requires reverse_dir"
+  end
+  local destination_id = from.connections[dir]
+  local destination = destination_id and map.rooms[destination_id] or nil
+  local from_before = room_edit_snapshot(from)
+  local to_before = destination and room_edit_snapshot(destination) or nil
+  local native_changes = {}
+  local from_store, to_store
+  if native_map then
+    local resolve_err
+    from_store, resolve_err = room_store_id(from.id)
+    if not from_store then return nil, resolve_err end
+    local forward, snapshot_err = native_exit_snapshot(from_store, dir)
+    if snapshot_err then return nil, snapshot_err end
+    native_changes[#native_changes + 1] = { store_id = from_store, dir = dir, before = forward }
+    if forward and forward.to then
+      to_store = forward.to
+      local reverse_before
+      if bidirectional then
+        reverse_before, snapshot_err = native_exit_snapshot(to_store, reverse)
+        if snapshot_err then return nil, snapshot_err end
+        native_changes[#native_changes + 1] = {
+          store_id = to_store, dir = reverse, before = reverse_before,
+        }
+      end
+    end
+    local called, removed, reverse_or_err
+    if type(native_map.unlink) == "function" then
+      called, removed, reverse_or_err = pcall(native_map.unlink, from_store, dir, {
+        bidirectional = bidirectional, reverse_dir = reverse,
+      })
+    else
+      local function fallback_unlink()
+        local forward_removed = store_must(native_map.remove_exit(from_store, dir))
+        local reverse_removed = false
+        if bidirectional and to_store then
+          local reverse_exit = native_exit_snapshot(to_store, reverse)
+          if reverse_exit and reverse_exit.to == from_store then
+            reverse_removed = store_must(native_map.remove_exit(to_store, reverse))
+          end
+        end
+        return forward_removed, reverse_removed
+      end
+      if type(native_map.batch) == "function" then
+        called, removed, reverse_or_err = pcall(native_map.batch, fallback_unlink)
+      else
+        called, removed, reverse_or_err = pcall(fallback_unlink)
+      end
+    end
+    if not called then return nil, tostring(removed) end
+    if removed == nil then return nil, tostring(reverse_or_err or "native map operation failed") end
+  end
+
+  remove_memory_exit(from, dir)
+  if bidirectional and destination and destination.connections[reverse] == from.id then
+    remove_memory_exit(destination, reverse)
+  end
+  if native_map then
+    refresh_stored_room(tostring(from.id), from_store)
+    if destination and to_store then refresh_stored_room(tostring(destination.id), to_store) end
+    advance_store_version()
+  else
+    legacy_all_rooms[from.id] = room_for_legacy_store(from, legacy_all_rooms[from.id])
+    if destination then
+      legacy_all_rooms[destination.id] = room_for_legacy_store(destination,
+        legacy_all_rooms[destination.id])
+    end
+    save_map()
+  end
+  push_undo("unlink " .. from.id .. " " .. dir, function()
+    if native_map then
+      local restored, restore_err = restore_native_exits(native_changes)
+      if not restored then return nil, restore_err end
+      refresh_stored_room(tostring(from.id), from_store)
+      if destination and to_store then refresh_stored_room(tostring(destination.id), to_store) end
+      advance_store_version()
+    end
+    restore_room_edit(from, from_before)
+    if destination and to_before then restore_room_edit(destination, to_before) end
+    if not native_map then
+      legacy_all_rooms[from.id] = room_for_legacy_store(from, legacy_all_rooms[from.id])
+      if destination then
+        legacy_all_rooms[destination.id] = room_for_legacy_store(destination,
+          legacy_all_rooms[destination.id])
+      end
+      save_map()
+    end
+    return true
+  end)
+  return true
+end
+
+function M.undo()
+  local entry = table.remove(undo_stack)
+  if not entry then return nil, "nothing to undo" end
+  local ok, result, err = pcall(entry.revert)
+  if not ok or not result then
+    undo_stack[#undo_stack + 1] = entry
+    return nil, tostring(ok and err or result)
+  end
+  return true, entry.label
+end
+
+local function parse_command_line(text)
+  local words = {}
+  local current = {}
+  local quote
+  local escaped = false
+  local function finish()
+    if #current > 0 then
+      words[#words + 1] = table.concat(current)
+      current = {}
+    end
+  end
+  text = tostring(text or "")
+  for i = 1, #text do
+    local char = text:sub(i, i)
+    if escaped then
+      current[#current + 1] = char
+      escaped = false
+    elseif char == "\\" and quote then
+      escaped = true
+    elseif quote then
+      if char == quote then quote = nil
+      else current[#current + 1] = char end
+    elseif (char == "\"" or char == "'") and #current == 0 then
+      quote = char
+    elseif char:match("%s") then
+      finish()
+    else
+      current[#current + 1] = char
+    end
+  end
+  if escaped then current[#current + 1] = "\\" end
+  finish()
+  return words, quote and "unterminated quote" or nil
+end
+
+local function room_exit_labels(room)
+  local labels = {}
+  for _, dir in ipairs(room.exits or {}) do
+    local detail = room.exit_details and room.exit_details[dir]
+    if detail and type(detail.command) == "string" and detail.command ~= ""
+        and detail.command ~= dir then
+      labels[#labels + 1] = dir .. " (" .. detail.command .. ")"
+    else
+      labels[#labels + 1] = dir
+    end
+  end
+  return labels
+end
+
+local function print_move_error(err, collision)
+  if err == "position occupied" and collision and collision.collided_with then
+    local other = map.rooms[numeric_ext_id(store_ext_by_id[collision.collided_with] or "")]
+      or map.rooms[collision.collided_with]
+    local label = other and ("'" .. other.name .. "' (id=" .. other.id .. ")")
+      or ("room " .. tostring(collision.collided_with))
+    print("[mapper] Move blocked by " .. label
+      .. "; use --force to stack or --spiral to find a free cell")
+  else
+    print("[mapper] Could not move room: " .. tostring(err))
+  end
+end
+
+local function handle_move_command(args)
+  local values, opts = {}, {}
+  for i = 2, #args do
+    local value = args[i]
+    if value == "--force" then opts.force = true
+    elseif value == "--spiral" then opts.spiral = true
+    elseif value:sub(1, 2) == "--" then
+      print("[mapper] Unknown move option: " .. value)
+      return
+    else values[#values + 1] = value end
+  end
+  if opts.force and opts.spiral then
+    print("[mapper] --force and --spiral cannot be used together")
+    return
+  end
+  local target
+  if #values == 1 then
+    target = values[1]
+  elseif #values == 2 or #values == 3 then
+    target = { x = tonumber(values[1]), y = tonumber(values[2]),
+      z = values[3] and tonumber(values[3]) or nil }
+  else
+    print("[mapper] Usage: /map move <x> <y> [z] [--force|--spiral]"
+      .. " or /map move <dir> [--force|--spiral]")
+    return
+  end
+  local ok, info_or_err, collision = move_room_impl(nil, target, opts)
+  if not ok then print_move_error(info_or_err, collision); return end
+  print(string.format("[mapper] Moved room to %d,%d,%d%s", info_or_err.x,
+    info_or_err.y, info_or_err.z, info_or_err.shifted and " (spiral)" or ""))
+end
+
+local function handle_link_command(args)
+  if not args[2] or not args[3] then
+    print("[mapper] Usage: /map link <dir_or_quoted_cmd> <to_id> [--oneway]"
+      .. " [--reverse <rev_dir>] [--command <cmd>]")
+    return
+  end
+  local opts = {}
+  local i = 4
+  while i <= #args do
+    local value = args[i]
+    if value == "--oneway" then opts.oneway = true
+    elseif value == "--reverse" or value == "--command" then
+      if not args[i + 1] then
+        print("[mapper] Missing value for " .. value)
+        return
+      end
+      if value == "--reverse" then opts.reverse_dir = args[i + 1]
+      else opts.command = args[i + 1] end
+      i = i + 1
+    else
+      print("[mapper] Unknown link option: " .. value)
+      return
+    end
+    i = i + 1
+  end
+  local current = map.current_room_id
+  if not current then print("[mapper] Could not link rooms: no current room"); return end
+  local ok, err = M.link_rooms(current, args[2], args[3], opts)
+  if not ok then print("[mapper] Could not link rooms: " .. tostring(err)); return end
+  print("[mapper] Linked " .. args[2] .. " to room " .. tostring(args[3])
+    .. (opts.oneway and " (one-way)" or ""))
+end
+
+local function handle_unlink_command(args)
+  if not args[2] then
+    print("[mapper] Usage: /map unlink <dir_or_quoted_cmd> [--oneway]"
+      .. " [--reverse <rev_dir>]")
+    return
+  end
+  local opts = {}
+  local i = 3
+  while i <= #args do
+    local value = args[i]
+    if value == "--oneway" then opts.oneway = true
+    elseif value == "--reverse" then
+      if not args[i + 1] then print("[mapper] Missing value for --reverse"); return end
+      opts.reverse_dir = args[i + 1]
+      i = i + 1
+    else
+      print("[mapper] Unknown unlink option: " .. value)
+      return
+    end
+    i = i + 1
+  end
+  local current = map.current_room_id
+  if not current then print("[mapper] Could not unlink rooms: no current room"); return end
+  local ok, err = M.unlink_rooms(current, args[2], opts)
+  if not ok then print("[mapper] Could not unlink rooms: " .. tostring(err)); return end
+  print("[mapper] Unlinked " .. args[2]
+    .. (opts.oneway and " (one-way)" or ""))
 end
 
 local function parse_go_args(args)
@@ -1842,7 +2792,12 @@ local function handle_go_command(args)
     print("[mapper] Speedwalk is not loaded; route shown but no commands were sent")
     return
   end
-  local ok, err = speedwalk.run_commands(route.steps, { source = "mapper" })
+  local commands, command_err = route_commands(route)
+  if not commands then
+    print("[mapper] Walk not started: " .. tostring(command_err))
+    return
+  end
+  local ok, err = speedwalk.run_commands(commands, { source = "mapper" })
   if not ok then print("[mapper] Walk not started: " .. tostring(err)) end
 end
 
@@ -1910,13 +2865,13 @@ local function handle_map_command(args)
   elseif cmd == "toggle" then
     M.toggle_mapping()
 
-  elseif cmd == "status" then
+  elseif cmd == "status" or cmd == "info" then
     print("[mapper] Mapping: always on")
     local room = map.rooms[map.current_room_id]
     if room then
       print("[mapper] Room: " .. room.name .. " (id=" .. room.id .. ")")
       print("[mapper] Position: " .. room.x .. "," .. room.y .. " layer=" .. room.layer)
-      print("[mapper] Exits: " .. table.concat(room.exits or {}, ", "))
+      print("[mapper] Exits: " .. table.concat(room_exit_labels(room), ", "))
       local conn_count = 0
       for _ in pairs(room.connections) do conn_count = conn_count + 1 end
       print("[mapper] Connections: " .. conn_count)
@@ -1928,6 +2883,20 @@ local function handle_map_command(args)
   elseif cmd == "go" then
     handle_go_command(args)
 
+  elseif cmd == "move" then
+    handle_move_command(args)
+
+  elseif cmd == "link" then
+    handle_link_command(args)
+
+  elseif cmd == "unlink" then
+    handle_unlink_command(args)
+
+  elseif cmd == "undo" then
+    local ok, label_or_err = M.undo()
+    if ok then print("[mapper] Undid " .. label_or_err)
+    else print("[mapper] " .. tostring(label_or_err)) end
+
   elseif cmd == "lock" then
     handle_lock_command(true, args[2])
 
@@ -1938,7 +2907,7 @@ local function handle_map_command(args)
     handle_weight_command(args[2], args[3])
 
   elseif cmd == "wp" or cmd == "waypoint" then
-    local name = args[2]
+    local name = #args > 1 and table.concat(args, " ", 2) or nil
     if not name then
       print("[mapper] Usage: /map wp <name>")
     else
@@ -2086,6 +3055,11 @@ local function handle_map_command(args)
     print("  /map status             - show current room info")
     print("  /map resync             - unnecessary now, kept for old habits")
     print("  /map go <target> [--locked] [--show] - route to waypoint, room id, or name")
+    print("  /map move <x> <y> [z] [--force|--spiral] - move the current room")
+    print("  /map move <dir> [--force|--spiral] - move it relative to its position")
+    print("  /map link <dir|\"command\"> <id> [--oneway] [--reverse <dir>] [--command <cmd>]")
+    print("  /map unlink <dir|\"command\"> [--oneway] [--reverse <dir>]")
+    print("  /map undo               - undo the last move, link, or unlink")
     print("  /map wp <name>          - set waypoint here")
     print("  /map wps                - list waypoints")
     print("  /map delwp <name>       - delete waypoint")
@@ -2822,6 +3796,7 @@ function M.clear()
   map.current_room_id = nil
   map.current_layer = "default"
   map.waypoints = {}
+  undo_stack = {}
   save_map()
   print("[mapper] Map cleared")
   return true
@@ -2892,7 +3867,7 @@ local function register_command()
   -- or /mapper: those have no space after "/map".
   local id, err = command.register({
     name = "/map",
-    usage = "/map [status|go <target> [--locked] [--show]|wp <name>|wps|"
+    usage = "/map [status|go <target> [--locked] [--show]|move ...|link ...|unlink ...|undo|wp <name>|wps|"
       .. "delwp <name>|find <name>|lock [dir]|unlock [dir]|weight <n> [dir]|"
       .. "stats|vr [forget <id>|purge <id> confirm]|clear]",
     summary = "Room mapping, pathfinding, and waypoints",
@@ -2902,10 +3877,8 @@ local function register_command()
       .. "best-effort client-side shared-ID detection.",
     accepts_args = true,
     handler = function(args)
-      local words = {}
-      for word in tostring(args or ""):gmatch("%S+") do
-        words[#words + 1] = word
-      end
+      local words, parse_err = parse_command_line(args)
+      if parse_err then print("[mapper] Command failed: " .. parse_err); return end
       local ok, handler_err = pcall(handle_map_command, words)
       if not ok then print("[mapper] Command failed: " .. tostring(handler_err)) end
     end,
@@ -2933,6 +3906,7 @@ end
 function M.on_load()
   native_map_resolution_attempted = false
   last_room_snapshot = nil
+  undo_stack = {}
   load_map()
 
   -- Register roominfo callback: it is the sole GMCP Room.* subscriber.

@@ -45,6 +45,7 @@ function M.new(opts)
       import_legacy = 0, rooms_in_box = 0, neighbourhood = 0,
       get_room = 0, upsert_room = 0, update_room = 0, set_position = 0,
       exits = 0, add_exit = 0, remove_exit = 0, delete_room = 0,
+      room_at = 0, place = 0, link = 0, unlink = 0, view = 0,
       path = 0, batch = 0, flush = 0, last_error = 0,
     },
   }
@@ -52,13 +53,27 @@ function M.new(opts)
   local state = {
     next_room = 1,
     next_exit = 1,
+    next_area = 1,
     rooms = {},
     by_ext = {},
     exits = {},
+    areas_by_id = {},
+    areas_by_name = {},
     waypoints = {},
     meta = {},
     legacy = opts.legacy,
   }
+
+  local function ensure_area(name)
+    if name == nil then return nil end
+    local area = state.areas_by_name[name]
+    if area then return area end
+    area = { id = state.next_area, name = name }
+    state.next_area = state.next_area + 1
+    state.areas_by_id[area.id] = area
+    state.areas_by_name[name] = area
+    return area
+  end
 
   local function resolve_exit(e)
     local out = copy(e)
@@ -72,6 +87,8 @@ function M.new(opts)
   local function room_result(room, exit_array)
     if not room then return nil end
     local out = copy(room)
+    local area = room.area and state.areas_by_name[room.area] or nil
+    out.area_id = area and area.id or nil
     if exit_array then
       out.exits = {}
       for _, dir in ipairs(sorted_keys(state.exits[room.id])) do
@@ -140,6 +157,7 @@ function M.new(opts)
         end
       end
     end
+    if room.area ~= nil then ensure_area(room.area) end
     if creating then
       room.flags = room.flags or 0
       room.weight = room.weight or 1
@@ -241,6 +259,94 @@ function M.new(opts)
     return true
   end
 
+  local function area_name(area)
+    if type(area) == "string" then return area end
+    if type(area) == "number" then
+      local entry = state.areas_by_id[area]
+      return entry and entry.name or nil
+    end
+    error("area must be an id or name")
+  end
+
+  local function area_exists(area)
+    return state.areas_by_name[area] ~= nil
+  end
+
+  local function occupants(area, x, y, z, except_id)
+    local found = {}
+    for id, room in pairs(state.rooms) do
+      if id ~= except_id and room.area == area and room.x == x
+          and room.y == y and room.z == z then
+        found[#found + 1] = id
+      end
+    end
+    table.sort(found)
+    return found
+  end
+
+  function api.room_at(area, x, y, z)
+    api._calls.room_at = api._calls.room_at + 1
+    assert(type(x) == "number" and x == math.floor(x), "x must be an integer")
+    assert(type(y) == "number" and y == math.floor(y), "y must be an integer")
+    assert(type(z) == "number" and z == math.floor(z), "z must be an integer")
+    local name = area_name(area)
+    if not name or not area_exists(name) then return nil, "unknown map area" end
+    local found = occupants(name, x, y, z)
+    if #found == 0 then return nil end
+    return room_result(state.rooms[found[1]], false), #found
+  end
+
+  function api.place(id, x, y, z, place_opts)
+    api._calls.place = api._calls.place + 1
+    local room = state.rooms[id]
+    if not room then return nil, "unknown map room" end
+    assert(type(x) == "number" and x == math.floor(x), "x must be an integer")
+    assert(type(y) == "number" and y == math.floor(y), "y must be an integer")
+    assert(type(z) == "number" and z == math.floor(z), "z must be an integer")
+    place_opts = place_opts or {}
+    assert(type(place_opts) == "table", "options must be a table")
+    if place_opts.force ~= nil then
+      assert(type(place_opts.force) == "boolean", "force must be a boolean")
+    end
+    if place_opts.resolve ~= nil then
+      assert(place_opts.resolve == "spiral", "resolve must be 'spiral'")
+    end
+    assert(not (place_opts.force and place_opts.resolve),
+      "force and resolve are mutually exclusive")
+    local radius = place_opts.max_radius or 64
+    assert(type(radius) == "number" and radius > 0 and radius == math.floor(radius)
+      and radius <= 4096, "max_radius must be a positive integer at most 4096")
+
+    local collided = room.area and occupants(room.area, x, y, z, id) or {}
+    if #collided > 0 and not place_opts.force and not place_opts.resolve then
+      return nil, "position occupied",
+        { collided_with = collided[1], x = x, y = y, z = z }
+    end
+    local px, py = x, y
+    if #collided > 0 and place_opts.resolve == "spiral" then
+      local found = false
+      for distance = 1, radius do
+        for sx = -distance, distance do
+          local ay = distance - math.abs(sx)
+          local ys = ay == 0 and {0} or {-ay, ay}
+          for _, sy in ipairs(ys) do
+            if #occupants(room.area, x + sx, y + sy, z, id) == 0 then
+              px, py, found = x + sx, y + sy, true
+              break
+            end
+          end
+          if found then break end
+        end
+        if found then break end
+      end
+      if not found then return nil, "no free position in radius" end
+    end
+    room.x, room.y, room.z = px, py, z
+    return true, { x = px, y = py, z = z,
+      shifted = px ~= x or py ~= y,
+      collided_with = (px ~= x or py ~= y) and collided[1] or nil }
+  end
+
   function api.add_exit(from_id, dir, fields)
     api._calls.add_exit = api._calls.add_exit + 1
     local room = state.rooms[from_id]
@@ -294,6 +400,86 @@ function M.new(opts)
       out[#out + 1] = e
     end
     return out
+  end
+
+  local reverse_direction = {
+    n = "s", s = "n", north = "south", south = "north",
+    ne = "sw", sw = "ne", northeast = "southwest", southwest = "northeast",
+    e = "w", w = "e", east = "west", west = "east",
+    se = "nw", nw = "se", southeast = "northwest", northwest = "southeast",
+    u = "d", d = "u", up = "down", down = "up", ["in"] = "out", out = "in",
+  }
+
+  function api.link(from_id, dir, to_id, link_opts)
+    api._calls.link = api._calls.link + 1
+    assert(type(dir) == "string" and dir ~= "", "non-empty direction or command expected")
+    if not state.rooms[from_id] or not state.rooms[to_id] then
+      return nil, "unknown map room"
+    end
+    link_opts = link_opts or {}
+    assert(type(link_opts) == "table", "options must be a table")
+    if link_opts.bidirectional ~= nil then
+      assert(type(link_opts.bidirectional) == "boolean", "bidirectional must be a boolean")
+    end
+    if link_opts.reverse_dir ~= nil then
+      assert(type(link_opts.reverse_dir) == "string" and link_opts.reverse_dir ~= "",
+        "reverse_dir must be non-empty")
+    end
+    if link_opts.reverse_command ~= nil then
+      assert(type(link_opts.reverse_command) == "string",
+        "reverse_command must be a string")
+    end
+    local reverse = link_opts.reverse_dir or reverse_direction[dir]
+    if link_opts.bidirectional then
+      assert(reverse, "custom bidirectional exit requires opts.reverse_dir")
+    end
+    local fields = copy(link_opts)
+    fields.bidirectional, fields.reverse_dir, fields.reverse_command = nil, nil, nil
+    fields.to_ext, fields.to_ext_id = nil, nil
+    fields.to = to_id
+    local forward = api.add_exit(from_id, dir, fields)
+    if not link_opts.bidirectional then return forward end
+    local reverse_fields = copy(fields)
+    reverse_fields.to = from_id
+    -- api_map.c clears the forward command bit from the reverse patch. A new
+    -- reverse exit therefore has no command, while an existing reverse exit
+    -- keeps its command unless reverse_command explicitly replaces it.
+    reverse_fields.command = link_opts.reverse_command
+    return forward, api.add_exit(to_id, reverse, reverse_fields)
+  end
+
+  function api.unlink(from_id, dir, unlink_opts)
+    api._calls.unlink = api._calls.unlink + 1
+    assert(type(dir) == "string" and dir ~= "", "non-empty direction or command expected")
+    if not state.rooms[from_id] then return nil, "unknown map room" end
+    unlink_opts = unlink_opts or {}
+    assert(type(unlink_opts) == "table", "options must be a table")
+    if unlink_opts.bidirectional ~= nil then
+      assert(type(unlink_opts.bidirectional) == "boolean", "bidirectional must be a boolean")
+    end
+    if unlink_opts.reverse_dir ~= nil then
+      assert(type(unlink_opts.reverse_dir) == "string" and unlink_opts.reverse_dir ~= "",
+        "reverse_dir must be non-empty")
+    end
+    local reverse = unlink_opts.reverse_dir or reverse_direction[dir]
+    if unlink_opts.bidirectional then
+      assert(reverse, "custom bidirectional exit requires opts.reverse_dir")
+    end
+    local raw = state.exits[from_id][dir]
+    local destination = raw and resolve_exit(raw).to or nil
+    if unlink_opts.bidirectional and raw and not destination then
+      return nil, "bidirectional map unlink requires a resolved exit"
+    end
+    local removed = api.remove_exit(from_id, dir)
+    if not unlink_opts.bidirectional then return removed end
+    local reverse_removed = false
+    if destination and state.rooms[destination] then
+      local reverse_exit = state.exits[destination][reverse]
+      if reverse_exit and resolve_exit(reverse_exit).to == from_id then
+        reverse_removed = api.remove_exit(destination, reverse)
+      end
+    end
+    return removed, reverse_removed
   end
 
   local function positive_integer(value, label)
@@ -478,9 +664,8 @@ function M.new(opts)
 
   function api.rooms_in_box(area, x1, y1, z1, x2, y2, z2, query_opts)
     api._calls.rooms_in_box = api._calls.rooms_in_box + 1
-    local area_exists = false
-    for _, room in pairs(state.rooms) do if room.area == area then area_exists = true end end
-    if not area_exists then return nil, "unknown map area" end
+    area = area_name(area)
+    if not area or not area_exists(area) then return nil, "unknown map area" end
     local minx, maxx = math.min(x1, x2), math.max(x1, x2)
     local miny, maxy = math.min(y1, y2), math.max(y1, y2)
     local all_z = z1 == nil and z2 == nil
@@ -507,6 +692,60 @@ function M.new(opts)
     return { rooms = rooms, truncated = truncated }
   end
 
+  function api.view(area, z, cx, cy, width, height, query_opts)
+    api._calls.view = api._calls.view + 1
+    assert(type(z) == "number" and z == math.floor(z), "z must be an integer")
+    assert(type(cx) == "number" and cx == math.floor(cx), "cx must be an integer")
+    assert(type(cy) == "number" and cy == math.floor(cy), "cy must be an integer")
+    assert(type(width) == "number" and width > 0 and width == math.floor(width),
+      "width must be a positive integer")
+    assert(type(height) == "number" and height > 0 and height == math.floor(height),
+      "height must be a positive integer")
+    local name = area_name(area)
+    if not name or not area_exists(name) then return nil, "unknown map area" end
+    local x1 = cx - math.floor((width - 1) / 2)
+    local y1 = cy - math.floor((height - 1) / 2)
+    local x2, y2 = x1 + width - 1, y1 + height - 1
+    local boxed = assert(api.rooms_in_box(name, x1, y1, z, x2, y2, z, query_opts))
+    local included = {}
+    for _, room in ipairs(boxed.rooms) do included[room.id] = true end
+    local exits = {}
+    for _, room in ipairs(boxed.rooms) do
+      for _, dir in ipairs(sorted_keys(state.exits[room.id])) do
+        local exit = resolve_exit(state.exits[room.id][dir])
+        local destination = exit.to and state.rooms[exit.to] or nil
+        local destination_area_id
+        if destination and destination.area then
+          for _, entry in ipairs(api.areas()) do
+            if entry.name == destination.area then destination_area_id = entry.id; break end
+          end
+        end
+        local positioned = destination and destination.x ~= nil
+          and destination.y ~= nil and destination.z ~= nil
+        exits[#exits + 1] = {
+          from_id = room.id, to_id = exit.to, dir = dir,
+          command = exit.command, weight = exit.weight or 1,
+          locked = exit.locked or false, door = exit.door or 0,
+          in_view = exit.to and included[exit.to] or false,
+          cross_z = destination and destination.z ~= nil and destination.z ~= z or false,
+          cross_area = destination and destination.area ~= nil
+            and destination.area ~= name or false,
+          to_x = positioned and destination.x or nil,
+          to_y = positioned and destination.y or nil,
+          to_z = positioned and destination.z or nil,
+          to_area_id = positioned and destination_area_id or nil,
+        }
+      end
+    end
+    local area_id
+    for _, entry in ipairs(api.areas()) do
+      if entry.name == name then area_id = entry.id; break end
+    end
+    return { area_id = area_id, area = name, z = z,
+      bounds = { x1 = x1, y1 = y1, x2 = x2, y2 = y2 },
+      rooms = boxed.rooms, exits = exits, truncated = boxed.truncated }
+  end
+
   function api.find(filters)
     filters = filters or {}
     local out = {}
@@ -527,24 +766,20 @@ function M.new(opts)
   end
 
   function api.areas()
-    local names = {}
-    for _, room in pairs(state.rooms) do if room.area then names[room.area] = true end end
-    local out, id = {}, 1
-    for _, name in ipairs(sorted_keys(names)) do
+    local out = {}
+    for id = 1, state.next_area - 1 do
+      local area = state.areas_by_id[id]
       local count = 0
-      for _, room in pairs(state.rooms) do if room.area == name then count = count + 1 end end
-      out[#out + 1] = { id = id, name = name, rooms = count }
-      id = id + 1
+      for _, room in pairs(state.rooms) do
+        if room.area == area.name then count = count + 1 end
+      end
+      out[#out + 1] = { id = area.id, name = area.name, rooms = count }
     end
     return out
   end
 
   function api.area_rooms(area)
-    local name = area
-    if type(area) == "number" then
-      local entry = api.areas()[area]
-      name = entry and entry.name
-    end
+    local name = area_name(area)
     local out = {}
     for id, room in pairs(state.rooms) do if room.area == name then out[#out + 1] = id end end
     table.sort(out)
