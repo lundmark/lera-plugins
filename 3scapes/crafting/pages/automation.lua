@@ -1,6 +1,7 @@
 -- Saved server settings and the repeat plan by realm.
 local pagelib = require("pagelib")
 local scrolls = require("scrolls")
+local production = require("production")
 local state = require("state")
 
 local M = {}
@@ -59,6 +60,15 @@ function M.lines(width)
     { label = "Refineries", page = "refinery" },
   })
   add("")
+
+  local idle = production.empty_stations(s)
+  if #idle > 0 then
+    add(pagelib.header(width, "Nothing Queued (" .. #idle .. ")"))
+    pagelib.add_table(lines, width, {
+      { title = "Idle building", w = 23 }, { title = "Repeat status", w = "*" },
+    }, idle)
+    add("")
+  end
 
   local groups = { Chaos = {}, Fantasy = {}, Science = {}, Other = {} }
   for _, rule in ipairs(s.repeat_rules) do

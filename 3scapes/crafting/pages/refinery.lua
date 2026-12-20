@@ -18,9 +18,38 @@ local pagelib = require("pagelib")
 local state = require("state")
 
 local C = pagelib.C
+local RESET = pagelib.RESET
 local M = {}
 local REALM_ORDER = { chaos = 1, fantasy = 2, science = 3 }
 local STEP = 5
+
+local function draw_activity(lines, width, job, paused_at)
+  if not job then return end
+  local due = tonumber(job.due) or 0
+  local clock = paused_at > 0 and paused_at or nil
+  local reason = job.reason or ""
+  local material = job.material or "unit"
+  local text
+  if due > 0 then
+    if reason ~= "" then
+      text = C.yellow .. "Waiting to deliver " .. material .. RESET
+    elseif due <= (clock or lera.time()) then
+      text = C.bright_green .. "Ready to deliver " .. material .. RESET
+    else
+      local label = clock and "Paused: " or "Working on "
+      text = C.bright_cyan .. label .. material .. RESET .. "  "
+        .. pagelib.job_time(due, tonumber(job.duration), clock)
+    end
+  elseif reason == "" then
+    text = clock and "Paused while idle" or "Idle: waiting to start"
+  else
+    text = C.yellow .. "Idle" .. RESET
+  end
+  lines[#lines + 1] = pagelib.trunc("  " .. text, width)
+  if reason ~= "" then
+    lines[#lines + 1] = pagelib.trunc("    " .. reason, width)
+  end
+end
 
 local function stage_color(locked, pct)
   if locked then return C.dim end
@@ -136,7 +165,7 @@ function M.lines(width)
 
     if not legacy and bldg_tier < 1 then
       add(pagelib.header(width, name))
-      add(pagelib.trunc("  " .. C.dim .. "not built" .. pagelib.RESET, width))
+      add(pagelib.trunc("  " .. C.bright_red .. "not built" .. pagelib.RESET, width))
       actions[#lines] = { hover = "Build " .. name .. " in the Buildings tab to allocate its output." }
     else
       local suffix = legacy and ""
@@ -145,6 +174,7 @@ function M.lines(width)
       local skill_id = s.refinery_skills[name]
       local skill = skill_id and s.skills[skill_id]
       local rank = skill and tonumber(skill.rank)
+      draw_activity(lines, width, s.refining and s.refining[name], s.refining_clock)
 
       -- Total allocated, so an under- or over-committed refinery is obvious
       -- without adding the column up by eye.
@@ -174,14 +204,15 @@ function M.lines(width)
         local pct = r.percent or 0
         local color = stage_color(locked, pct)
         local know_rank = skill_id == "" or (rank and r.min_rank)
-        local status = tier_locked and "locked" or rank_locked and ("Needs R" .. r.min_rank)
-          or (not legacy and not know_rank and "Syncing")
-          or (pct > 0 and "allocated" or "available")
+        local status = tier_locked and (C.bright_red .. "locked")
+          or rank_locked and (C.bright_red .. "Needs R" .. r.min_rank)
+          or (not legacy and not know_rank and (C.yellow .. "Syncing"))
+          or (C.bright_green .. (pct > 0 and "allocated" or "available"))
         trows[#trows + 1] = {
           "T" .. stage,
           color .. pagelib.title(r.material or "") .. pagelib.RESET,
           r.min_rank and ("R" .. r.min_rank) or "",
-          status,
+          status .. pagelib.RESET,
           tier_locked and "-" or (pagelib.bar(14, pct, 100, color) .. " " .. pct .. "%"),
         }
         if not legacy and max_tier and stage >= 1 and not locked and know_rank then

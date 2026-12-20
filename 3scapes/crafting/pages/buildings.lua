@@ -150,7 +150,8 @@ local function add_unbuilt(lines, actions, width, s, entries)
         local duration = duration_text(plan.duration)
         local menu = build_menu(plan.name, cost, duration, blocker)
         local label = menu and C.bright_cyan .. plan.name .. pagelib.RESET or plan.name
-        rows[#rows + 1] = { label, cost, duration, blocker or "Available", "" }
+        local status = blocker and (C.bright_red .. blocker) or (C.bright_green .. "Available")
+        rows[#rows + 1] = { label, cost, duration, status .. pagelib.RESET, "" }
         if menu then
           buttons[#rows] = {
             { label = blocker and "Details" or "Build", menu = menu,
@@ -207,11 +208,12 @@ function M.lines(width)
     local b = entries[name]
     local current = b.tier and (tier_color(b.tier) .. "T" .. b.tier .. pagelib.RESET) or "-"
     local target = b.build and b.build.tier or b.pending
-    local status = b.build and "Under construction" or b.pending and "Awaiting funding" or "Built"
+    local status = b.build and (C.bright_cyan .. "Under construction")
+      or b.pending and (C.yellow .. "Awaiting funding") or (C.bright_green .. "Built")
     local timer = b.build and pagelib.job_time(b.build.due, b.build.duration, s.jobs_clock) or "-"
     local button = upgrade_action(name, b, plans, s.upgrade_tiers)
     local label = button and C.bright_cyan .. name .. pagelib.RESET or name
-    rows[#rows + 1] = { label, current, target and ("T" .. target) or "-", status, timer, "" }
+    rows[#rows + 1] = { label, current, target and ("T" .. target) or "-", status .. pagelib.RESET, timer, "" }
     local cell = button or {}
     cell.hover = building_hover(s, name, plans[name], b.tier, target)
     buttons[realm][#rows] = cell
