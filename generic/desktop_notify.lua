@@ -106,11 +106,16 @@ local function change(action, channel)
   ui.dirty()
 end
 
-function window.render(rect)
+local function channels()
   local sink = plugin.get("push_notify")
-  local names = sink and sink.enabled_channels and sink.enabled_channels() or {}
+  return sink and sink.enabled_channels and sink.enabled_channels() or {}
+end
+
+function window.render(rect)
+  local names = channels()
   local width, height = rect:w(), rect:h()
-  local rows = math.max(1, height - 4)
+  local rows = math.max(1, height - 3)
+  if #names > rows then rows = math.max(1, rows - 1) end
   local pages = math.max(1, math.ceil(#names / rows))
   local current = math.min(pages, math.max(1, page))
   local next_hits = {}
@@ -167,7 +172,10 @@ end
 function M.open()
   if opened then return end
   page = 1
-  require("wm").popup.open(window, { title = "Desktop alerts", width = .52, height = .62,
+  -- Two borders, three controls/header rows and one row per channel.
+  -- Reserve the bottom row for paging only when the list overflows.
+  local height = 5 + math.max(1, math.min(15, #channels()))
+  require("wm").popup.open(window, { title = "Desktop alerts", width = 44, height = height,
     on_close = function() opened, hits = false, {} end })
   opened = true
 end

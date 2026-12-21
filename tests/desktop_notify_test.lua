@@ -1,4 +1,4 @@
-local active, busy, failure, limited, pump, popup, close, saved
+local active, busy, failure, limited, pump, popup, close, saved, size
 local source = "/profiles/Livsfara/"
 session = { name = function() return source end, active = function() return "Skuggis" end }
 local calls, commands = {}, {}
@@ -8,7 +8,7 @@ package.loaded.command = {
   unregister = function(name) commands[name] = nil end,
 }
 package.loaded.wm = { popup = {
-  open = function(w, opts) popup, close = w, opts.on_close end,
+  open = function(w, opts) popup, close, size = w, opts.on_close, opts end,
   close = function() close() end,
 } }
 local plugins = { deadmans = { is_active = function() return active end } }
@@ -42,6 +42,7 @@ plugins.desktop_notify = d
 d.on_load()
 local cmd = commands["/desktop"]
 cmd("")
+assert(size.width == 44 and size.height == 7, "fit two channels plus controls and border")
 popup.render({ x=function() return 0 end, y=function() return 0 end,
   w=function() return 50 end, h=function() return 20 end })
 local function click(x,y)
@@ -97,4 +98,24 @@ p.on_user_input("")
 assert(not p.notify("tells","grace"))
 pump()
 assert(#calls == n+1)
+d.close()
+local function render()
+  popup.render({ x=function() return 0 end, y=function() return 0 end,
+    w=function() return size.width-2 end, h=function() return size.height-2 end })
+end
+for i=1,10 do p.enable_channel("example"..i, true) end
+d.open()
+assert(size.width == 44 and size.height == 17)
+render()
+click(2,14) -- last of twelve channels
+assert(saved.sounds.tells == false)
+d.close()
+for i=11,16 do p.enable_channel("example"..i, true) end
+d.open()
+assert(size.height == 20)
+render()
+click(9,17) -- next page
+render()
+click(2,6) -- eighteenth channel
+assert(saved.sounds.tells == true)
 print("Desktop notifications PASS")
