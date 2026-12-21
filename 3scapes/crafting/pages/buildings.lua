@@ -11,9 +11,17 @@ local REALMS = { "Chaos", "Fantasy", "Science", "Global", "Other" }
 local LEGACY_MAX_TIER = 5
 
 local function type_heading(rows, kind, previous)
-  if kind == previous then return end
   local label = pagelib.building_type_label(kind, true) or "Other"
-  rows[#rows + 1] = { C.yellow .. label .. pagelib.RESET }
+  if previous ~= label then
+    rows[#rows + 1] = { C.yellow .. label .. pagelib.RESET }
+  end
+  return label
+end
+
+local function duration_text(seconds)
+  local minutes = math.ceil(seconds / 60)
+  if minutes < 60 then return minutes .. "m" end
+  return string.format("%dh %02dm", math.floor(minutes / 60), minutes % 60)
 end
 
 local TIER_EFFECTS = {
@@ -50,11 +58,11 @@ local function building_hover(s, name, plan, current, target)
   local quote = s.upgrade_tiers[tier]
   if tier == 1 and plan then
     lines[#lines + 1] = "Tier 1 | " .. pagelib.fmt_num(plan.cost) .. " " .. plan.token
-      .. " | " .. math.ceil(plan.duration / 60) .. "m"
+      .. " | " .. duration_text(plan.duration)
   elseif quote and plan then
     lines[#lines + 1] = "Tier " .. tier .. " | " .. pagelib.fmt_num(quote.cost)
       .. " T" .. tier .. " tokens " .. (plan.realm == "Global" and "per realm" or "in " .. plan.realm)
-      .. " | " .. math.ceil(quote.duration / 60) .. "m"
+      .. " | " .. duration_text(quote.duration)
   end
   return table.concat(lines, "\n")
 end
@@ -87,12 +95,6 @@ local function build_menu(name, cost, duration, blocker)
   return { title = name .. " | " .. cost .. " | " .. duration, items = items }
 end
 
-local function duration_text(seconds)
-  local minutes = math.ceil(seconds / 60)
-  if minutes < 60 then return minutes .. "m" end
-  return string.format("%dh %02dm", math.floor(minutes / 60), minutes % 60)
-end
-
 local function upgrade_action(name, building, plans, tiers)
   if not building.tier or building.tier < 1 or building.build or building.pending then return end
   local arg = pagelib.command_arg(name)
@@ -121,10 +123,10 @@ local function upgrade_action(name, building, plans, tiers)
 end
 
 local function add_unbuilt(lines, actions, width, s, entries)
-  local groups = { Chaos = {}, Fantasy = {}, Science = {}, Global = {} }
+  local groups = { Chaos = {}, Fantasy = {}, Science = {}, Global = {}, Other = {} }
   for _, plan in ipairs(s.build_plans) do
-    local group = groups[plan.realm]
-    if group and not entries[plan.name] then group[#group + 1] = plan end
+    local group = groups[plan.realm] or groups.Other
+    if not entries[plan.name] then group[#group + 1] = plan end
   end
   local heading = false
   for _, realm in ipairs(REALMS) do
@@ -143,8 +145,7 @@ local function add_unbuilt(lines, actions, width, s, entries)
       local last_type
       for _, plan in ipairs(plans) do
         local kind = s.building_types[plan.name]
-        type_heading(rows, kind, last_type)
-        last_type = kind
+        if next(s.building_types) then last_type = type_heading(rows, kind, last_type) end
         local blocker = plan_blocker(plan, entries, s.skills)
         local cost = pagelib.fmt_num(plan.cost) .. " " .. plan.token
         local duration = duration_text(plan.duration)
@@ -203,8 +204,9 @@ function M.lines(width)
     local realm = (plan and groups[plan.realm]) and plan.realm or "Other"
     local rows = groups[realm]
     local kind = s.building_types[name]
-    type_heading(rows, kind, last_types[realm])
-    last_types[realm] = kind
+    if next(s.building_types) then
+      last_types[realm] = type_heading(rows, kind, last_types[realm])
+    end
     local b = entries[name]
     local current = b.tier and (tier_color(b.tier) .. "T" .. b.tier .. pagelib.RESET) or "-"
     local target = b.build and b.build.tier or b.pending
@@ -226,7 +228,7 @@ function M.lines(width)
         add(pagelib.header(width, realm, pagelib.REALM_COLOR[realm]))
         pagelib.add_table(lines, width, {
           { title = "Building", w = "*" }, { title = "Tier", w = 6 }, { title = "Target", w = 7 },
-          { title = "Status", w = 20 }, { title = "Completion", w = 25 }, { title = "Action", w = 11 },
+          { title = "Status", w = 20 }, { title = "Completion", w = 29 }, { title = "Action", w = 11 },
         }, rows, actions, buttons[realm])
       end
     end

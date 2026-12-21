@@ -38,9 +38,11 @@ local function material_sources(s)
     for _, recipe in ipairs(recipes) do
       if recipe.name then
         for _, input in ipairs(recipe_inputs.parse(recipe.materials) or {}) do
-          local key = input.name:lower()
-          uses[key] = uses[key] or {}
-          uses[key][recipe.name] = true
+          for _, name in ipairs(input.names or { input.name }) do
+            local key = name:lower()
+            uses[key] = uses[key] or {}
+            uses[key][recipe.name] = true
+          end
         end
       end
     end

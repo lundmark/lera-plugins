@@ -162,7 +162,11 @@ end
 
 local function funding_text(build)
   local global = build.global == 1
-  local unit = global and "tokens" or (build.token or "tier") .. " tokens"
+  local token = build.token or "tier"
+  if build.realm and build.realm ~= "" and not token:lower():find(build.realm:lower(), 1, true) then
+    token = token .. " " .. build.realm
+  end
+  local unit = global and "tokens" or token .. " tokens"
   if type(build.shortfall) == "number" and build.shortfall >= 0 then
     if build.shortfall == 0 then return "Funded, waiting to start" end
     local scope = global and " across realms" or ""

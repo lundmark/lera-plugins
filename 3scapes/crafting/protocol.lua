@@ -63,7 +63,7 @@ local apply_cb, handler_id
 local materials_stage
 
 local function blank_counters()
-  return { frames = 0, applied = 0, bad_package = 0, bad_payload = 0 }
+  return { frames = 0, applied = 0, bad_package = 0, bad_payload = 0, bad_page = 0 }
 end
 
 local function blank_materials_stage()
@@ -139,6 +139,7 @@ local function paged_keys(sub, data, keys)
   end
   local run = page_runs[sub]
   if not run or page ~= run.next_page or pages ~= run.pages then
+    counters.bad_page = counters.bad_page + 1
     page_runs[sub] = nil
     return nil
   end
@@ -147,6 +148,7 @@ local function paged_keys(sub, data, keys)
     if type(value) == "table" then
       local rows = run.keys[key]
       if type(rows) ~= "table" then rows = {} end
+      -- Paged tables here are arrays. Map fields need their own merge rule.
       for _, row in ipairs(value) do rows[#rows + 1] = row end
       run.keys[key] = rows
     else

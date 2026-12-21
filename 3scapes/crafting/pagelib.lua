@@ -46,7 +46,7 @@ end
 
 function pagelib.building_type_less(types, a, b)
   local ka, kb = BUILDING_TYPES[types[a]], BUILDING_TYPES[types[b]]
-  local ra, rb = ka and ka[1] or 8, kb and kb[1] or 8
+  local ra, rb = ka and ka[1] or math.huge, kb and kb[1] or math.huge
   if ra ~= rb then return ra < rb end
   return a < b
 end
