@@ -156,6 +156,30 @@ local function split_subcommand(args)
   return sub:lower(), rest
 end
 
+-- Forward accepted requests only. A missing or broken desktop extension
+-- must never turn a queued phone alert into a failed submission.
+local function mirror(channel, text)
+  if not plugin or not plugin.get then return end
+  local desktop = plugin.get("desktop_notify")
+  if desktop and desktop.notify then
+    local ok = pcall(desktop.notify, channel, text)
+    if not ok then print("[pushn] Desktop notification failed") end
+  end
+end
+
+function M.enabled_channels()
+  local names = {}
+  for name, ch in pairs(saved_channels) do
+    if not config.channels[name] and ch.enabled then names[#names + 1] = name end
+  end
+  for name, ch in pairs(config.channels) do
+    if ch.enabled then names[#names + 1] = name end
+  end
+  if config.events.disconnect then names[#names + 1] = "disconnect" end
+  table.sort(names)
+  return names
+end
+
 local function send_test(message)
   if message == "" then
     print("[pushn] Usage: /pushn notify <message>")
@@ -165,7 +189,7 @@ local function send_test(message)
     print("[pushn] No credentials set. Use: /pushn set <token> <userkey>")
     return
   end
-  push.send(message, {
+  local id = push.send(message, {
     title = "Lera",
     priority = 0,
     callback = function(success, err)
@@ -174,6 +198,7 @@ local function send_test(message)
       end
     end
   })
+  if id then mirror("test", message) end
 end
 
 local function set_grace(rest)
@@ -336,7 +361,9 @@ function M.on_disconnect()
   end
 
   -- High priority for disconnect alerts (bypasses quiet hours)
-  push.alert("MUD connection lost", "DISCONNECTED")
+  if push.alert("MUD connection lost", "DISCONNECTED") then
+    mirror("disconnect", "MUD connection lost")
+  end
 end
 
 --------------------------------------------------------------------------------
@@ -389,6 +416,7 @@ function M.notify(channel, text)
   if not request_id then return false end
 
   push.record_send(channel)
+  mirror(channel, msg)
   return true
 end
 
@@ -454,7 +482,7 @@ function M.test()
     return
   end
 
-  push.send("Test notification from Lera", {
+  local id = push.send("Test notification from Lera", {
     title = "Test",
     priority = 0,
     callback = function(success, err)
@@ -463,6 +491,7 @@ function M.test()
       end
     end
   })
+  if id then mirror("test", "Test notification from Lera") end
 end
 
 function M.status()
