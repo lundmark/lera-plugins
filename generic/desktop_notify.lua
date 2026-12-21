@@ -37,11 +37,28 @@ local function source_name()
   return clean(path:gsub("\\", "/"):match("([^/]+)/?$") or "")
 end
 
+-- Remove the whole expired prefix before checking capacity or dispatching.
+local function expire(now)
+  while queue[1] and queue[1].expires <= now do
+    table.remove(queue, 1)
+    status = "Alert expired while busy"
+  end
+end
+
+local function silence_pending(channel)
+  for _, item in ipairs(queue) do
+    if not channel or item.channel == channel then item.sound = false end
+  end
+end
+
 function M.notify(channel, message)
-  if not prefs.enabled or #queue >= 16 then return false end
+  if not prefs.enabled then return false end
+  local now = lera.time()
+  expire(now)
+  if #queue >= 16 then return false end
   -- Never replay a sound after the player returns or unmutes.
   queue[#queue + 1] = { channel = channel, text = clean(message), source = source_name(),
-    sound = audible(channel), expires = os.time() + 15 }
+    sound = audible(channel), expires = now + 15 }
   return true
 end
 
@@ -49,13 +66,16 @@ end
 -- the original alert came from another plugin's callback.
 local function pump()
   save()
-  if running or not queue[1] then return end
-  local item = queue[1]
-  if os.time() >= item.expires then
-    table.remove(queue, 1)
-    status = "Alert expired while busy"
+  if not queue[1] then return end
+  expire(lera.time())
+  if not queue[1] then
+    if opened then ui.dirty() end
     return
   end
+  -- Deadman may clear before an earlier helper finishes.
+  if blocked() then silence_pending() end
+  if running then return end
+  local item = queue[1]
   if not tool or not tool.run then
     queue = {}
     status = "Lera tool support required"
@@ -88,11 +108,10 @@ local function change(action, channel)
     if not prefs.enabled then queue = {} end
   elseif action == "mute" or action == "unmute" then
     prefs.muted = action == "mute"
-    if prefs.muted then
-      for _, item in ipairs(queue) do item.sound = false end
-    end
+    if prefs.muted then silence_pending() end
   elseif action == "sound" and channel and channel ~= "" then
     prefs.sounds[channel] = not prefs.sounds[channel]
+    if not prefs.sounds[channel] then silence_pending(channel) end
   elseif action == "test" then
     if not M.notify("test", "Desktop notifications are working.") then
       print("[desktop] Alerts disabled or queue full")

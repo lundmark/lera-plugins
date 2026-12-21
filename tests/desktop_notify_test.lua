@@ -13,7 +13,8 @@ package.loaded.wm = { popup = {
 } }
 local plugins = { deadmans = { is_active = function() return active end } }
 plugin = { get = function(n) return plugins[n] end }
-lera = { render_pass = function() return "local" end, time = function() return 100 end }
+local now = 100
+lera = { render_pass = function() return "local" end, time = function() return now end }
 ui = { dirty = noop, text_ansi = noop, rect = noop }
 timer = { every = function(_, f) pump = f; return 42 end, cancel = noop }
 store = { load = noop, save = noop, get = function() return saved end,
@@ -91,6 +92,33 @@ assert(p.notify("tells","phone only"))
 pump()
 assert(#calls == n)
 cmd("on")
+-- A busy helper can outlast the entire period of silence.
+local function delayed(mute, resume)
+  busy = true
+  assert(d.notify("tells", "waiting"))
+  mute()
+  pump()
+  resume()
+  busy = false
+  pump()
+  assert(calls[#calls][2] == "waiting" and calls[#calls][3] == "silent")
+  tell("sound")
+end
+delayed(function() active = true end, function() active = false end)
+delayed(function() cmd("sound tells") end, function() cmd("sound tells") end)
+
+for i = 1,16 do assert(d.notify("tells", "old")) end
+assert(not d.notify("tells", "overflow"))
+now = now + 15
+assert(d.notify("tells", "fresh"))
+pump()
+assert(calls[#calls][2] == "fresh")
+
+local prefix = string.rep("a", 196)
+assert(p.notify("tells", prefix .. "åland"))
+pump()
+assert(calls[#calls][2] == prefix .. "...", "truncate between UTF-8 characters")
+n = #calls
 d.on_unload()
 d.on_load()
 tell("sound")

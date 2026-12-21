@@ -397,7 +397,12 @@ function M.notify(channel, text)
 
   local msg = text
   if #msg > 200 then
-    msg = msg:sub(1, 197) .. "..."
+    -- Keep both destinations valid UTF-8 at the 200-byte limit.
+    local last = 197
+    while last > 0 and msg:byte(last + 1) >= 128 and msg:byte(last + 1) < 192 do
+      last = last - 1
+    end
+    msg = msg:sub(1, last) .. "..."
   end
 
   local request_id = push.send(msg, {

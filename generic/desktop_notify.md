@@ -45,4 +45,7 @@ sounds. OS permissions, focus modes and sound themes still apply.
   change whether both destinations receive incoming tells.
 
 If another profile tool is busy, the plugin holds up to 16 alerts for
-15 seconds. Stale alerts expire. Settings are saved separately per profile.
+15 seconds. Stale alerts expire. Muting a channel or entering Deadman silence
+also silences its pending alerts, even if delivery happens after sounds resume.
+Each banner title includes the originating profile name when available.
+Settings are saved separately per profile.
