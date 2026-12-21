@@ -30,10 +30,17 @@ local function clean(text)
   return (text:gsub("\27%[[0-9;?]*[ -/]*[@-~]", ""):gsub("%c", " "))
 end
 
+-- Session identifiers can be absolute paths. Only show the profile name,
+-- and capture it before any queued delivery or foreground session switch.
+local function source_name()
+  local path = session and session.name and session.name() or ""
+  return clean(path:gsub("\\", "/"):match("([^/]+)/?$") or "")
+end
+
 function M.notify(channel, message)
   if not prefs.enabled or #queue >= 16 then return false end
   -- Never replay a sound after the player returns or unmutes.
-  queue[#queue + 1] = { channel = channel, text = clean(message),
+  queue[#queue + 1] = { channel = channel, text = clean(message), source = source_name(),
     sound = audible(channel), expires = os.time() + 15 }
   return true
 end
@@ -56,8 +63,10 @@ local function pump()
   end
   local play = item.sound and audible(item.channel)
   running, status = true, "Sending"
+  local title = clean(item.channel):upper()
+  if item.source ~= "" then title = item.source .. " · " .. title end
   local id, err = tool.run("desktop_notify", {
-    clean(item.channel), item.text, play and "sound" or "silent"
+    title, item.text, play and "sound" or "silent"
   }, { on_complete = function(result)
     running = false
     status = result.ok and "Sent" or "Helper failed"

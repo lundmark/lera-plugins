@@ -33,8 +33,8 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($doc)
 """
 
 
-def deliver(channel, body, audio):
-    title = "Lera · " + channel.upper()
+def deliver(label, body, audio):
+    title = "Lera · " + label
     if sys.platform == "win32":
         shell = os.path.join(os.environ["SystemRoot"], "System32",
                              "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -55,7 +55,7 @@ def deliver(channel, body, audio):
 
 def main():
     if len(sys.argv) != 4 or sys.argv[3] not in ("sound", "silent"):
-        raise SystemExit("Expected channel, text and sound or silent")
+        raise SystemExit("Expected title, text and sound or silent")
     deliver(*sys.argv[1:])
 
 

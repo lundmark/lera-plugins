@@ -1,4 +1,6 @@
 local active, busy, failure, limited, pump, popup, close, saved
+local source = "/profiles/Livsfara/"
+session = { name = function() return source end, active = function() return "Skuggis" end }
 local calls, commands = {}, {}
 local function noop() end
 package.loaded.command = {
@@ -53,6 +55,7 @@ local function tell(expected)
   assert(calls[n+1][2] == "Hello <there>")
 end
 tell("silent")
+assert(calls[#calls][1] == "Livsfara · TELLS")
 click(2,4) -- disconnect, tells
 tell("sound")
 click(15,0)
@@ -65,14 +68,16 @@ tell("sound")
 busy = true
 assert(p.notify("tells", "late"))
 pump()
+source = [[C:\profiles\Skuggis]]
 active, busy = true, false
 pump()
 assert(calls[#calls][3] == "silent")
+assert(calls[#calls][1] == "Livsfara · TELLS")
 active = false
 cmd("sound disconnect")
 p.on_disconnect()
 pump()
-assert(calls[#calls][1] == "disconnect" and calls[#calls][3] == "sound")
+assert(calls[#calls][1] == "Skuggis · DISCONNECT" and calls[#calls][3] == "sound")
 local n = #calls
 failure = true
 assert(not p.notify("tells","rejected"))

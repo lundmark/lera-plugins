@@ -18,19 +18,23 @@ class HelperTest(unittest.TestCase):
             for audio in ("silent", "sound"):
                 with self.subTest(platform=platform, audio=audio), patch.object(sys, "platform", platform):
                     run.reset_mock()
-                    lera_notify.deliver("tells", text, audio)
+                    lera_notify.deliver("Livsfara · TELLS", text, audio)
                     run.assert_called_once()
                     args, kwargs = run.call_args
                     argv = args[0]
+                    title = "Lera · Livsfara · TELLS"
                     self.assertFalse(kwargs.get("shell"))
                     if platform == "linux":
+                        self.assertEqual(argv[-2], title)
                         self.assertEqual(argv[-3], "--")
                         self.assertIn("&lt;b&gt;å &amp; β", argv[-1])
                         self.assertEqual("suppress-sound:true" in argv[2], audio == "silent")
                     elif platform == "darwin":
+                        self.assertEqual(argv[-3], title)
                         self.assertNotIn(text, kwargs["input"])
                         self.assertEqual(argv[-2:], [text, audio])
                     else:
+                        self.assertEqual(kwargs["env"]["LERA_ALERT_TITLE"], title)
                         self.assertNotIn(text, " ".join(argv))
                         self.assertEqual(kwargs["env"]["LERA_ALERT_TEXT"], text)
                         self.assertEqual(kwargs["env"]["LERA_ALERT_AUDIO"], audio)
