@@ -767,6 +767,52 @@ local function write_saga(parts)
   if parts.saga_battle ~= nil then S.saga_battle = read_saga(parts.saga_battle) end
 end
 
+-- Guild.War sends large rosters across several updates. Each companies
+-- list starts with its own header, even when the outer turn is unchanged.
+-- Keep partial rows private until every slot of this snapshot has arrived.
+local function battle_rows(b, prev, rec)
+  local chunk = rec.companies
+  local run = prev and prev._roster
+  if chunk == nil and run and run.turn == b.turn and b.phase == "battle" then
+    b._roster, b.units_pending = run, not run.complete
+    return nil
+  end
+  if type(chunk) ~= "table" or #chunk == 0 then
+    if run and rec.units == nil then b.units = {} end
+    return rec.units
+  end
+
+  local h = chunk[1]
+  if type(h) ~= "table" or type(h.turn) ~= "number" or type(h.stamp) ~= "number"
+      or type(h.offset) ~= "number" or type(h.total) ~= "number"
+      or h.offset < 0 or h.total < 1 or h.total > 128
+      or h.offset + #chunk - 1 > h.total then
+    b.units, b.units_pending = {}, true
+    return nil
+  end
+  b.phase, b.turn = "battle", h.turn
+  if not run or run.turn ~= h.turn or run.stamp ~= h.stamp or run.total ~= h.total then
+    run = { turn = h.turn, stamp = h.stamp, total = h.total, rows = {}, count = 0 }
+  end
+  b._roster = run
+  if run.complete then return nil end
+  for i = 2, #chunk do
+    local slot, row = h.offset + i - 1, chunk[i]
+    if type(row) == "table" and not run.rows[slot] then
+      run.rows[slot] = row
+      run.count = run.count + 1
+    end
+  end
+  if run.count < run.total then
+    b.units, b.units_pending = {}, true
+    return nil
+  end
+  run.complete = true
+  local rows = run.rows
+  run.rows = nil
+  return rows
+end
+
 local function write_battle(rec, full)
   if type(rec) ~= "table" then return end
   if rec.war_points ~= nil then S.war_points = tonumber(rec.war_points) or 0 end
@@ -824,8 +870,9 @@ local function write_battle(rec, full)
     for i, row in ipairs(rec.works) do b.works_rows[i] = tostring(row) end
   end
 
-  if rec.units ~= nil then b.units = {} end
-  for _, u in ipairs(rec.units or {}) do
+  local rows = battle_rows(b, prev, rec)
+  if rows ~= nil then b.units = {} end
+  for _, u in ipairs(rows or {}) do
     if type(u) == "table" then
       -- The wire value is the server's own word: battle.h builds every
       -- company with "side":"you" and compares on that string. This tested
