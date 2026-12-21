@@ -29,7 +29,8 @@ local overlay_cache = { key = nil, value = nil, learned_shared_ids = nil }
 local native_map_resolution_attempted = false
 local cached_virtual_flag = nil
 local native_map
-local viewport = { dx = 0, dy = 0, floor = 0 }
+local viewport = { dx = 0, dy = 0, floor = 0, area = nil,
+  area_id = nil, base_z = nil, cx = nil, cy = nil }
 local pointer_targets = {}
 local pointer_down = nil
 local MAP_STORE_UNAVAILABLE = "map store unavailable (needs a Lera build with "
@@ -383,6 +384,16 @@ local function resolve_native_map()
   return native_map
 end
 
+local function stored_current_room(native, current)
+  if not native or not current or type(native.room_by_ext) ~= "function"
+      or type(native.get_room) ~= "function" then return nil end
+  local lookup_ok, store_id = pcall(native.room_by_ext, tostring(current.id))
+  if not lookup_ok or not store_id then return nil end
+  local get_ok, stored = pcall(native.get_room, store_id)
+  if not get_ok then return nil end
+  return stored
+end
+
 local function has_virtual_flag(flags, flag)
   if type(flags) ~= "number" or flags < 0 then return false end
   return math.floor(flags / flag) % 2 == 1
@@ -603,28 +614,35 @@ local function query_native_view(mapper, width, height)
   if not native or (type(native.view) ~= "function"
       and type(native.rooms_in_box) ~= "function") then return nil end
   local current = mapper and mapper.current_room and mapper.current_room() or nil
-  if not current or type(native.room_by_ext) ~= "function"
-      or type(native.get_room) ~= "function" then return nil end
-  local store_id = native.room_by_ext(tostring(current.id))
-  if not store_id then return nil end
-  local stored = native.get_room(store_id)
-  if not stored or not stored.area or stored.x == nil or stored.y == nil or stored.z == nil then
-    return nil
+  local stored
+  if current and type(native.room_by_ext) == "function"
+      and type(native.get_room) == "function" then
+    local id_ok, store_id = pcall(native.room_by_ext, tostring(current.id))
+    if id_ok and store_id then
+      local get_ok, result = pcall(native.get_room, store_id)
+      if get_ok then stored = result end
+    end
   end
+  if not viewport.area and (not stored or not stored.area or stored.x == nil
+      or stored.y == nil or stored.z == nil) then return nil end
   local cells_w = math.max(1, math.floor((width + 1) / 2))
   local cells_h = math.max(1, math.floor((height + 1) / 2))
-  local cx, cy = stored.x + viewport.dx, stored.y + viewport.dy
-  local z = stored.z + viewport.floor
+  local area = viewport.area or stored.area
+  local anchor_x = viewport.area and viewport.cx or stored.x
+  local anchor_y = viewport.area and viewport.cy or stored.y
+  local anchor_z = viewport.area and viewport.base_z or stored.z
+  local cx, cy = anchor_x + viewport.dx, anchor_y + viewport.dy
+  local z = anchor_z + viewport.floor
   local ok, result, err
   if type(native.view) == "function" then
-    ok, result, err = pcall(native.view, stored.area, z, cx, cy,
+    ok, result, err = pcall(native.view, area, z, cx, cy,
       cells_w, cells_h, { max_rooms = 2000 })
   else
-    ok, result, err = pcall(fallback_view, native, stored.area, z, cx, cy,
+    ok, result, err = pcall(fallback_view, native, area, z, cx, cy,
       cells_w, cells_h)
   end
   if not ok or not result then return nil, ok and err or result end
-  return result, stored, current.id
+  return result, stored, current and current.id or nil
 end
 
 local function build_native_view(mapper, width, height)
@@ -655,7 +673,8 @@ local function build_native_view(mapper, width, height)
     local row, col = key:match("^(%d+),(%d+)$")
     row, col = tonumber(row), tonumber(col)
     local ext_id = room_external_id(room)
-    local current = room.id == current_store.id or ext_id == current_ext
+    local current = current_store and room.id == current_store.id
+      or current_ext ~= nil and ext_id == current_ext
     grid[row][col] = current and "@" or "O"
     kinds[row][col] = current and "current" or "room"
     positions[room.id] = { row = row, col = col }
@@ -829,6 +848,11 @@ function M.render(rect, opts)
     text = fit(text)
     if text == "" then return end
     info_lines[#info_lines + 1] = fg and colorize(text, fg, nil) or text
+  end
+
+  if viewport.area then
+    add_line("[View: " .. viewport.area .. " z="
+      .. tostring((viewport.base_z or 0) + viewport.floor) .. "]", colors.area_fg)
   end
 
   -- Room name, annotated with facts about the room the player is standing in.
@@ -1034,11 +1058,9 @@ function M.render(rect, opts)
 
   if native_view and local_pass then
     for key, room_id in pairs(native_view.room_cells) do
-      if room_id ~= native_view.current_ext then
-        local row, col = key:match("^(%d+),(%d+)$")
-        pointer_targets[cell_key(ry + y_offset + tonumber(row) - 1 - pane_y,
-          rx + x_offset + tonumber(col) - 1 - pane_x)] = room_id
-      end
+      local row, col = key:match("^(%d+),(%d+)$")
+      pointer_targets[cell_key(ry + y_offset + tonumber(row) - 1 - pane_y,
+        rx + x_offset + tonumber(col) - 1 - pane_x)] = room_id
     end
   end
 
@@ -1103,24 +1125,74 @@ local function handle_command(args)
     M.pan(dx, dy)
     print("[mapview] View panned to " .. viewport.dx .. "," .. viewport.dy)
 
+  elseif cmd == "areas" then
+    local areas = M.areas()
+    if #areas == 0 then print("[mapview] No map areas") else
+      print("[mapview] Areas:")
+      for _, area in ipairs(areas) do
+        print(string.format("  %s (id=%s): %d rooms, %d placed", area.name,
+          tostring(area.id or "-"), area.rooms or 0, area.placed or 0))
+      end
+    end
+
+  elseif cmd == "area" then
+    if not args[2] then print("[mapview] Usage: /mapview area <name|id|here>")
+    else
+      local ok, area_or_err = M.set_area(table.concat(args, " ", 2))
+      if ok then
+        local state = M.viewport_state()
+        print("[mapview] Viewing " .. (state.area or "current area")
+          .. (state.z ~= nil and (" at z=" .. state.z) or ""))
+      else print("[mapview] Could not switch area: " .. tostring(area_or_err)) end
+    end
+
+  elseif cmd == "floors" then
+    local state = M.viewport_state()
+    local mapper = plugin.get("mapper")
+    local current = mapper and mapper.current_room and mapper.current_room()
+    local area = state.area or (current and current.area)
+    local levels = area and M.z_levels(area) or {}
+    if #levels == 0 then print("[mapview] No placed floors") else
+      print("[mapview] Floors in " .. tostring(area) .. ":")
+      for _, level in ipairs(levels) do
+        print(string.format("  z=%d: %d rooms (%d,%d to %d,%d)", level.z,
+          level.rooms, level.x1, level.y1, level.x2, level.y2))
+      end
+    end
+
   elseif cmd == "floor" then
     local value = args[2]
-    local delta
-    if value == "up" or value == "+" then delta = 1
-    elseif value == "down" or value == "-" then delta = -1
-    else delta = tonumber(value) end
-    if not delta or delta ~= math.floor(delta) then
-      print("[mapview] Usage: /mapview floor up|down|<delta>")
+    local ok, err
+    if value == "up" or value == "+" then ok, err = M.change_floor(1)
+    elseif value == "down" or value == "-" then ok, err = M.change_floor(-1)
+    elseif value == "here" then
+      local native, mapper = resolve_native_map(), plugin.get("mapper")
+      local current = mapper and mapper.current_room and mapper.current_room()
+      local stored = stored_current_room(native, current)
+      if stored and (stored.x == nil or stored.y == nil or stored.z == nil) then
+        err = "current room is unplaced"
+      elseif stored then
+        ok, err = M.set_floor(stored.z)
+      else
+        err = "current floor unavailable"
+      end
+    else ok, err = M.set_floor(value) end
+    if not ok then
+      print("[mapview] Usage: /mapview floor <z|up|down|here>"
+        .. (err and " (" .. tostring(err) .. ")" or ""))
       return
     end
-    M.change_floor(delta)
-    print("[mapview] Floor offset: " .. viewport.floor)
+    local state = M.viewport_state()
+    print("[mapview] Floor: " .. tostring(state.z or ("offset " .. viewport.floor)))
 
   elseif cmd == "recenter" then
     M.recenter()
     print("[mapview] View recentered")
 
   elseif cmd == "status" or cmd == "debug" then
+    local minimap = plugin.get("minimap")
+    local mapper = plugin.get("mapper")
+    local roominfo = plugin.get("roominfo")
     print("[mapview] Settings:")
     print("  Mob colors: " .. (settings.show_mobs and "ON" or "OFF"))
     print("  Player colors: " .. (settings.show_players and "ON" or "OFF"))
@@ -1130,10 +1202,18 @@ local function handle_command(args)
     print("  Known-room overlay: " .. (settings.show_known and "ON" or "OFF"))
     print("  Pan: " .. viewport.dx .. "," .. viewport.dy)
     print("  Floor offset: " .. viewport.floor)
+    local active_area, active_z = viewport.area,
+      viewport.base_z and viewport.base_z + viewport.floor or nil
+    if not active_area then
+      local native = resolve_native_map()
+      local current = mapper and mapper.current_room and mapper.current_room()
+      local stored = stored_current_room(native, current)
+      active_area = stored and stored.area or (current and current.area) or "current"
+      active_z = stored and stored.z and stored.z + viewport.floor or nil
+    end
+    print("  Active area: " .. tostring(active_area))
+    print("  Active z: " .. tostring(active_z or "unknown"))
 
-    local minimap = plugin.get("minimap")
-    local mapper = plugin.get("mapper")
-    local roominfo = plugin.get("roominfo")
     print("  Minimap: " .. (minimap and minimap.has_map() and "available" or "unavailable"))
     print("  Mapper: " .. (mapper and "available" or "unavailable"))
 
@@ -1221,7 +1301,10 @@ local function handle_command(args)
     print("  /mapview unmapped  - Toggle unmapped room coloring")
     print("  /mapview known on|off - Show or hide stored rooms beyond the MUD map")
     print("  /mapview pan <dx> <dy> - Pan the stored-map viewport")
-    print("  /mapview floor up|down|<delta> - Switch the displayed floor")
+    print("  /mapview areas     - List map areas and placed room counts")
+    print("  /mapview area <name|id|here> - Browse an area or return here")
+    print("  /mapview floors    - List z-level bounds for the active area")
+    print("  /mapview floor <z|up|down|here> - Switch the displayed floor")
     print("  /mapview recenter  - Return to the current room and floor")
     print("  /mapview status    - Show current settings")
   end
@@ -1235,7 +1318,8 @@ function M.on_load()
   native_map_resolution_attempted = false
   cached_virtual_flag = nil
   native_map = nil
-  viewport = { dx = 0, dy = 0, floor = 0 }
+  viewport = { dx = 0, dy = 0, floor = 0, area = nil,
+    area_id = nil, base_z = nil, cx = nil, cy = nil }
   pointer_targets = {}
   pointer_down = nil
   -- Load settings
@@ -1250,7 +1334,8 @@ function M.on_load()
   if command then
     local id, err = command.register({
       name = "/mapview",
-      usage = "/mapview [mobs|players|freshness|waypoints|unmapped|known on|off|pan|floor|recenter|status]",
+      usage = "/mapview [mobs|players|freshness|waypoints|unmapped|known on|off|pan|"
+        .. "areas|area <name|id|here>|floors|floor <z|up|down|here>|recenter|status]",
       summary = "Hybrid minimap/mapper visualization",
       description = "Draws the MUD's own minimap with mapper data overlaid: "
         .. "mob and player coloring, room freshness, waypoint highlighting and "
@@ -1306,6 +1391,142 @@ function M.pan(dx, dy)
   return true
 end
 
+local function fallback_areas()
+  local mapper = plugin.get("mapper")
+  local grouped = {}
+  for _, room in pairs(mapper and mapper.get_rooms and mapper.get_rooms() or {}) do
+    local name = room.area or "Unknown"
+    local entry = grouped[name] or { name = name, rooms = 0, placed = 0 }
+    entry.rooms = entry.rooms + 1
+    if room.x ~= nil and room.y ~= nil then entry.placed = entry.placed + 1 end
+    grouped[name] = entry
+  end
+  local result = {}
+  for _, entry in pairs(grouped) do result[#result + 1] = entry end
+  table.sort(result, function(a, b) return a.name < b.name end)
+  return result
+end
+
+function M.areas()
+  local native = resolve_native_map()
+  if native and type(native.areas) == "function" then
+    local ok, result = pcall(native.areas)
+    if ok and type(result) == "table" then
+      if type(native.area_rooms) == "function" and type(native.get_room) == "function" then
+        for _, entry in ipairs(result) do
+          if entry.placed == nil then
+            local placed = 0
+            local rooms_ok, ids = pcall(native.area_rooms, entry.id or entry.name)
+            if rooms_ok then
+              for _, id in ipairs(ids or {}) do
+                local room_ok, room = pcall(native.get_room, id)
+                if room_ok and room and room.x ~= nil and room.y ~= nil
+                    and room.z ~= nil then
+                  placed = placed + 1
+                end
+              end
+            end
+            entry.placed = placed
+          end
+        end
+      end
+      return result
+    end
+  end
+  return fallback_areas()
+end
+
+function M.z_levels(area)
+  local native = resolve_native_map()
+  if native and type(native.z_levels) == "function" then
+    local ok, result = pcall(native.z_levels, area)
+    if ok and type(result) == "table" then return result end
+  end
+  local wanted = tostring(area or "")
+  for _, entry in ipairs(M.areas()) do
+    if tostring(entry.id) == wanted or entry.name:lower() == wanted:lower() then
+      wanted = entry.name
+      break
+    end
+  end
+  local levels = {}
+  if native and type(native.area_rooms) == "function" and type(native.get_room) == "function" then
+    local ok, ids = pcall(native.area_rooms, area)
+    if ok then
+      for _, id in ipairs(ids or {}) do
+        local room_ok, room = pcall(native.get_room, id)
+        if room_ok and room and room.x ~= nil and room.y ~= nil and room.z ~= nil then
+          local level = levels[room.z] or { z = room.z, rooms = 0,
+            x1 = room.x, y1 = room.y, x2 = room.x, y2 = room.y }
+          level.rooms = level.rooms + 1
+          level.x1, level.y1 = math.min(level.x1, room.x), math.min(level.y1, room.y)
+          level.x2, level.y2 = math.max(level.x2, room.x), math.max(level.y2, room.y)
+          levels[room.z] = level
+        end
+      end
+    end
+  else
+    local mapper = plugin.get("mapper")
+    for _, room in pairs(mapper and mapper.get_rooms and mapper.get_rooms() or {}) do
+      if room.area == wanted and room.x ~= nil and room.y ~= nil then
+        local z = room._store_z or 0
+        local level = levels[z] or { z = z, rooms = 0,
+          x1 = room.x, y1 = room.y, x2 = room.x, y2 = room.y }
+        level.rooms = level.rooms + 1
+        level.x1, level.y1 = math.min(level.x1, room.x), math.min(level.y1, room.y)
+        level.x2, level.y2 = math.max(level.x2, room.x), math.max(level.y2, room.y)
+        levels[z] = level
+      end
+    end
+  end
+  local result = {}
+  for _, level in pairs(levels) do result[#result + 1] = level end
+  table.sort(result, function(a, b) return a.z < b.z end)
+  return result
+end
+
+function M.set_area(area)
+  if area == nil or tostring(area):lower() == "here" then return M.recenter() end
+  local wanted, selected = tostring(area), nil
+  for _, entry in ipairs(M.areas()) do
+    if tostring(entry.id) == wanted or entry.name:lower() == wanted:lower() then
+      selected = entry; break
+    end
+  end
+  if not selected then return nil, "unknown map area '" .. wanted .. "'" end
+  local levels = M.z_levels(selected.id or selected.name)
+  if #levels == 0 then return nil, "area has no placed rooms" end
+  local level = levels[1]
+  for _, candidate in ipairs(levels) do
+    if candidate.z == 0 then level = candidate; break end
+    if candidate.rooms > level.rooms
+        or (candidate.rooms == level.rooms and candidate.z < level.z) then
+      level = candidate
+    end
+  end
+  viewport = { dx = 0, dy = 0, floor = 0, area = selected.name,
+    area_id = selected.id, base_z = level.z,
+    cx = math.floor((level.x1 + level.x2) / 2),
+    cy = math.floor((level.y1 + level.y2) / 2) }
+  pointer_down = nil
+  return true, selected
+end
+
+function M.set_floor(z)
+  z = tonumber(z)
+  if not z or z ~= math.floor(z) then return nil, "floor must be an integer" end
+  local base = viewport.base_z
+  if base == nil then
+    local native, mapper = resolve_native_map(), plugin.get("mapper")
+    local current = mapper and mapper.current_room and mapper.current_room()
+    local stored = stored_current_room(native, current)
+    base = stored and stored.z or 0
+  end
+  viewport.floor = z - base
+  pointer_down = nil
+  return true
+end
+
 function M.change_floor(delta)
   delta = tonumber(delta)
   if not delta or delta ~= math.floor(delta) then
@@ -1317,13 +1538,16 @@ function M.change_floor(delta)
 end
 
 function M.recenter()
-  viewport.dx, viewport.dy, viewport.floor = 0, 0, 0
+  viewport = { dx = 0, dy = 0, floor = 0, area = nil,
+    area_id = nil, base_z = nil, cx = nil, cy = nil }
   pointer_down = nil
   return true
 end
 
 function M.viewport_state()
-  return { dx = viewport.dx, dy = viewport.dy, floor = viewport.floor }
+  return { dx = viewport.dx, dy = viewport.dy, floor = viewport.floor,
+    area = viewport.area, area_id = viewport.area_id,
+    z = viewport.base_z and viewport.base_z + viewport.floor or nil }
 end
 
 function M.on_pointer(event)
@@ -1339,13 +1563,30 @@ function M.on_pointer(event)
   if event.kind ~= "up" then return false end
   local pressed = pointer_down
   pointer_down = nil
-  if not pressed or pressed.key ~= key or pressed.room_id ~= room_id then return false end
-  local mapper = plugin.get("mapper")
-  if mapper and type(mapper.walk_to_room) == "function" then
-    pcall(mapper.walk_to_room, room_id, { avoid_locked = true })
-  elseif mapper and type(mapper.go_to_room) == "function" then
-    pcall(mapper.go_to_room, room_id, { avoid_locked = true })
+  if not pressed or pressed.key ~= key or pressed.room_id ~= room_id then
+    return false
   end
+  local mapper = plugin.get("mapper")
+  local current = mapper and mapper.current_room and mapper.current_room()
+  if current and current.id == room_id then
+    print("[mapview] Already in " .. tostring(current.name or ("room " .. room_id)))
+    return true
+  end
+  local ok, result, err
+  if mapper and type(mapper.walk_to_room) == "function" then
+    ok, result, err = pcall(mapper.walk_to_room, room_id, { avoid_locked = true })
+  elseif mapper and type(mapper.go) == "function" then
+    ok, result, err = pcall(mapper.go, room_id, { avoid_locked = true })
+  elseif mapper and type(mapper.go_to_room) == "function" then
+    ok, result, err = pcall(mapper.go_to_room, room_id, { avoid_locked = true })
+  else
+    print("[mapview] Mapper walking is unavailable")
+    return true
+  end
+  if not ok or not result then
+    print("[mapview] Cannot walk to room " .. room_id .. ": "
+      .. tostring(ok and err or result or "unreachable"))
+  else print("[mapview] Walking to room " .. room_id) end
   return true
 end
 
