@@ -166,7 +166,7 @@ local WIDTH = 76
 -- used; the writer takes {kind, id, ...}, so the two sentinel ids are
 -- translated here. "A" is your host and "*" the objective; anything else is a
 -- numbered foe.
-local UNIT_KIND = { A = "host", ["*"] = "objective" }
+local UNIT_KIND = { A = "host", ["*"] = "objective", u = "work" }
 
 local function seed_wmap(t)
   local units = {}

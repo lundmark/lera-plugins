@@ -27,7 +27,8 @@ function M.support_lines(wm, now)
   for _, u in ipairs(wm.units or {}) do
     local left = M.remaining(wm, u.march_at, now)
     if (u.kind == "ally" or u.kind == "detach") and left > 0 then
-      local sq = string.char(65 + u.tc) .. tostring(u.tr + 1)
+      -- The server compacts zero-valued coordinates out of the record.
+      local sq = string.char(65 + (u.tc or 0)) .. tostring((u.tr or 0) + 1)
       lines[#lines + 1] = string.format("%s %s marching to %s -- next tile in %s",
         u.kind == "ally" and "Ally" or "Detachment", u.id, sq, eta_text(left))
     end

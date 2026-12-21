@@ -663,7 +663,12 @@ local function write_campaign(parts)
   }
 
   local at, eta = tonumber(rec.march_at) or 0, tonumber(rec.march_eta) or 0
-  if parts.campaign ~= nil and at > 0 and eta > 0 then
+  -- Support can march before the host. Only sample a fresh clock, never
+  -- the cached campaign record when an unrelated delta arrives.
+  local stamp = tonumber(parts.campaign_clock) or 0
+  if stamp > 0 then
+    wm.clock_off = stamp - os.time()
+  elseif parts.campaign ~= nil and at > 0 and eta > 0 then
     wm.clock_off = (at - eta) - os.time()
   end
 
@@ -706,6 +711,13 @@ local function write_campaign(parts)
           taken = (tonumber(u.taken) or 0) ~= 0,
         }
       end
+    end
+  end
+
+  if parts.campaign_units ~= nil then
+    local now = os.time() + wm.clock_off
+    for _, u in ipairs(wm.units) do
+      u.march_left = math.max(0, u.march_at - now)
     end
   end
 

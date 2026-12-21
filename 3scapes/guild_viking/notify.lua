@@ -210,8 +210,12 @@ function M.countdown_tick()
     end
     local now = campaign_clock.server_now(wm)
     for _, u in ipairs(wm.units or {}) do
-      -- >= 0 so the tick that reaches zero still repaints the line away.
-      if (u.march_at or 0) > 0 and u.march_at - now >= 0 then dirty = true; break end
+      if u.kind == "ally" or u.kind == "detach" then
+        -- A delayed tick may skip zero. Repaint once when the line disappears.
+        local left = math.max(0, (u.march_at or 0) - now)
+        if left ~= (u.march_left or 0) then dirty = true end
+        u.march_left = left
+      end
     end
   end
 

@@ -316,6 +316,25 @@ notify.countdown_tick()
 notify.countdown_tick()
 check("an elapsed countdown stops forcing repaints", repaints == 0, repaints)
 
+local real_time = os.time
+os.time = function() return 1000 end
+info({ campaign = { active = 1, dim = 16, turn = 118, town = "Raudrgard" },
+       campaign_clock = 1300,
+       campaign_units = { { kind = "detach", id = "D", march_at = 1301 } } })
+check("support before the host marches uses server time", S.war_map.clock_off == 300)
+local unit = S.war_map.units[1]
+unit.tc, unit.tr = nil, nil
+check("missing coordinates mean A1", clock.support_lines(S.war_map)[1]
+      == "Detachment D marching to A1 -- next tile in 1s")
+os.time = function() return 1002 end
+repaints = 0
+notify.countdown_tick()
+notify.countdown_tick()
+check("a tick skipping zero removes support once", repaints == 1, repaints)
+info({ campaign_clock = 902 })
+check("a standalone clock delta corrects skew", S.war_map.clock_off == -100)
+os.time = real_time
+
 if failures > 0 then
   print("FAILURES: " .. failures)
   os.exit(1)
