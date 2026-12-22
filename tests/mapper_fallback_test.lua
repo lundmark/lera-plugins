@@ -14,14 +14,20 @@ end
 
 _G.map = nil
 lera = { time = function() return 1 end }
-local saved
+local saved, save_count = nil, 0
 store = {
   load = function() end, get = function() return saved end,
-  set = function(v) saved = v end, save = function() end,
+  set = function(v) saved = v end, save = function() save_count = save_count + 1 end,
 }
+local ri = { id = nil, name = nil, area = nil, exits = {}, destinations = {} }
+local room_callback
 local roominfo = {
-  room_id = function() return nil end, is_synced = function() return false end,
-  on_room_change = function() return 1 end, off_room_change = function() end,
+  room_id = function() return ri.id end, room = function() return ri.name end,
+  area = function() return ri.area end, exits = function() return ri.exits end,
+  exit_destinations = function() return ri.destinations end,
+  is_synced = function() return ri.id ~= nil end,
+  on_room_change = function(fn) room_callback = fn; return 1 end,
+  off_room_change = function() end,
 }
 plugin = { get = function(name) return name == "roominfo" and roominfo or nil end }
 ui = { box = function() end, rect = function() return {} end, text = function() end }
@@ -73,6 +79,91 @@ local expected = "map store unavailable (needs a Lera build with the native map 
 local count = 0
 for _, line in ipairs(output) do if line:find(expected, 1, true) then count = count + 1 end end
 check("stats prints one clear fallback line", count == 1, count)
+
+saved = {
+  rooms = {
+    ["1"] = { id = 1, name = "Legacy one", area = "Old", x = 0, y = 0,
+      exits = {}, connections = {}, layer = "default", user_data = {} },
+    ["2"] = { id = 2, name = "Legacy two", area = "Old", x = 2, y = 0,
+      exits = {}, connections = {}, layer = "default", user_data = {} },
+  },
+  waypoints = {}, current_layer = "default",
+}
+_G.map = nil
+ri.id, ri.name, ri.area, ri.exits, ri.destinations = 1, "Legacy one", "Old", {}, {}
+local timer_callbacks, timer_cancelled, next_timer = {}, {}, 0
+timer = {
+  after = function(_, fn)
+    next_timer = next_timer + 1
+    timer_callbacks[next_timer] = fn
+    return next_timer
+  end,
+  cancel = function(id) timer_cancelled[id] = true; return true end,
+}
+package.loaded.mapper = nil
+mapper = require("mapper")
+mapper.on_load()
+local timer_after_load = next_timer
+local saves_before_edits = save_count
+assert(mapper.rename_room(1, "Legacy renamed"))
+assert(mapper.set_room_area("Legacy area", 1))
+assert(mapper.set_room_note("legacy note", 1))
+assert(mapper.set_room_terrain("mud", 1))
+check("legacy scalar edits are debounced", save_count == saves_before_edits,
+  save_count - saves_before_edits)
+check("legacy edits cancel and replace pending autosaves",
+  timer_cancelled[timer_after_load] and timer_cancelled[timer_after_load + 1]
+    and timer_cancelled[timer_after_load + 2] and timer_cancelled[timer_after_load + 3]
+    and not timer_cancelled[next_timer], next_timer)
+timer_callbacks[next_timer]()
+check("debounced autosave persists the latest legacy state",
+  save_count == saves_before_edits + 1
+    and saved.rooms["1"].name == "Legacy renamed"
+    and saved.rooms["1"].area == "Legacy area"
+    and saved.rooms["1"].user_data.note == "legacy note"
+    and saved.rooms["1"].terrain == "mud")
+assert(mapper.undo())
+assert(mapper.redo())
+check("legacy field edit supports undo and redo", mapper.get_room(1).terrain == "mud")
+
+assert(mapper.unplace_room(2))
+check("legacy unplace clears coordinates", mapper.get_room(2).x == nil)
+assert(mapper.undo())
+assert(mapper.redo())
+assert(mapper.undo())
+check("legacy unplace round trip restores coordinates", mapper.get_room(2).x == 2)
+
+local dug_ok, dug = mapper.dig_room("e", "Legacy dug", { oneway = true })
+check("legacy dig creates and links a room", dug_ok and mapper.get_room(1).connections.e == dug.id)
+assert(mapper.undo())
+assert(mapper.redo())
+check("legacy dig supports undo and redo", mapper.get_room(dug.id) ~= nil
+  and mapper.get_room(1).connections.e == dug.id)
+assert(mapper.delete_room(dug.id))
+assert(mapper.undo())
+check("legacy delete undo restores room and incoming link",
+  mapper.get_room(dug.id) ~= nil and mapper.get_room(1).connections.e == dug.id)
+assert(mapper.redo())
+
+assert(mapper.rename_room(1, "Pending save"))
+local pending_timer = next_timer
+local saves_before_manual = save_count
+assert(mapper.save())
+check("manual save cancels pending autosave and persists immediately",
+  timer_cancelled[pending_timer] and save_count == saves_before_manual + 1)
+local saves_before_disconnect = save_count
+output = {}
+assert(mapper.on_disconnect())
+check("disconnect saves legacy data immediately and quietly",
+  save_count == saves_before_disconnect + 1
+    and not table.concat(output, "\n"):find("[mapper] Saved", 1, true))
+local saves_before_unload = save_count
+output = {}
+mapper.on_unload()
+check("unload saves legacy data immediately without an extra Saved line",
+  save_count == saves_before_unload + 1 and #output == 1
+    and output[1] == "[mapper] Saved and unloaded")
+timer = nil
 
 -- A module can exist while its lazy database open fails. The mapper probes
 -- stats during load, reports one reason, and uses mapper.json for the session.

@@ -226,23 +226,27 @@ check("nil cached row re-resolves and preserves same-ext foreign room",
   and preserved_488.user_data.owner == "foreign"
   and preserved_488.exits.n == nil and preserved_488.exits.e == nil)
 
--- Layer updates replace only mapper's nested data, preserving other owners.
+-- Normal Room.Info writes observe live user_data rather than replacing it with
+-- the mapper's stale hydrated snapshot.
 native = fake_map.new()
 native.meta_set("plugin.mapper.legacy_imported", "1")
 owned = assert(native.add_room({ ext_id = "60", name = "Layered", x = 1, y = 2, z = 0,
   user_data = { mapper = { layer = "default", keep = "yes" }, other = { token = 7 } } }))
 mapper = load_mapper(native)
-mapper.export().rooms[60].layer = "upper"
+assert(native.update_room(owned, {
+  user_data = { mapper = { layer = "external", keep = "yes" },
+    other = { token = 8 }, live = "preserved" },
+}))
 enter(60, "Layered", {}, {}, nil)
 after = native.get_room(owned)
-check("owned save refreshes mapper layer and z",
-  after.user_data.mapper.layer == "upper" and after.z == 1,
+check("owned Room.Info preserves live mapper user_data",
+  after.user_data.mapper.layer == "external" and after.z == 0,
   after.user_data.mapper.layer .. "/" .. tostring(after.z))
-check("owned save preserves unrelated user_data",
-  after.user_data.other.token == 7 and after.user_data.mapper.keep == "yes")
+check("owned Room.Info preserves unrelated live user_data",
+  after.user_data.other.token == 8 and after.user_data.live == "preserved")
 mapper.on_unload()
 mapper = load_mapper(native)
-check("reload derives updated layer", mapper.get_room(60).layer == "upper",
+check("reload derives the preserved live layer", mapper.get_room(60).layer == "external",
   mapper.get_room(60) and mapper.get_room(60).layer)
 
 -- The ownership index makes all area-less owned rooms enumerable beyond find's

@@ -81,7 +81,12 @@ local last_store_error = nil
 local store_unavailable_message = MAP_STORE_UNAVAILABLE
 local layer_z = {}
 local undo_stack = {}
+local redo_stack = {}
+local suppress_undo = false
 local UNDO_LIMIT = 50
+local AUTOSAVE_DELAY_MS = 5000
+local autosave_timer = nil
+local json_dirty = false
 
 local command_id = nil
 local roominfo_callback_id = nil
@@ -433,15 +438,19 @@ local function legacy_room_from_store(stored)
     connections = {},
     exit_details = {},
     suppressed_connections = {},
-    x = stored.x or 0,
-    y = stored.y or 0,
+    x = stored.x,
+    y = stored.y,
     layer = layer,
     virtual = virtual_flags(stored.flags, true) == (stored.flags or 0),
+    flags = stored.flags or 0,
+    weight = stored.weight or 1,
+    terrain = stored.terrain,
+    user_data = copy_table(stored.user_data),
     last_seen = stored.last_seen or 0,
-    _store_z = stored.z or 0,
+    _store_z = stored.z,
     _store_layer = layer,
   }
-  remember_layer(stored.area, layer, stored.z or 0)
+  if stored.z ~= nil then remember_layer(stored.area, layer, stored.z) end
   for dir, exit in pairs(stored.exits or {}) do
     room.exits[#room.exits + 1] = dir
     local target_ext = exit.to_ext_id
@@ -742,7 +751,7 @@ local function room_for_legacy_store(room, previous)
   return stored
 end
 
-local function write_room_to_store(room, error_path, placement_opts)
+local function write_room_to_store(room, error_path, write_opts)
   error_path = error_path or "room_write"
   if not native_map then
     legacy_all_rooms[room.id] = room_for_legacy_store(room, legacy_all_rooms[room.id])
@@ -784,10 +793,32 @@ local function write_room_to_store(room, error_path, placement_opts)
     z = z_for_layer(room.area, room.layer)
   end
 
-  local user_data = copy_table(stored and stored.user_data or {})
+  write_opts = write_opts or {}
+  local changed_fields = write_opts.changed_fields or {}
+  local user_data = copy_table(stored and stored.user_data or room.user_data or {})
   if type(user_data) ~= "table" then user_data = {} end
-  if type(user_data.mapper) ~= "table" then user_data.mapper = {} end
-  user_data.mapper.layer = room.layer or "default"
+  if not stored then
+    if type(user_data.mapper) ~= "table" then user_data.mapper = {} end
+    user_data.mapper.layer = room.layer or "default"
+  else
+    local room_data = type(room.user_data) == "table" and room.user_data or {}
+    for key in pairs(changed_fields.user_data or {}) do
+      user_data[key] = copy_table(room_data[key])
+    end
+    if changed_fields.mapper or changed_fields.layer then
+      local room_mapper = type(room_data.mapper) == "table" and room_data.mapper or {}
+      if type(user_data.mapper) ~= "table" then user_data.mapper = {} end
+      for key in pairs(changed_fields.mapper or {}) do
+        user_data.mapper[key] = copy_table(room_mapper[key])
+      end
+      if changed_fields.layer then user_data.mapper.layer = room.layer or "default" end
+    end
+  end
+  room.user_data = copy_table(user_data)
+  if stored then
+    if not changed_fields.weight then room.weight = stored.weight or 1 end
+    if not changed_fields.terrain then room.terrain = stored.terrain end
+  end
 
   local fields
   if not stored then
@@ -800,10 +831,15 @@ local function write_room_to_store(room, error_path, placement_opts)
       user_data = user_data,
     }
     if room.area then fields.area = room.area end
+    if room.terrain ~= nil then fields.terrain = room.terrain end
+    if room.weight ~= nil then fields.weight = room.weight end
   else
-    local user_data_changed = not tables_equal(stored.user_data or {}, user_data)
+    local user_data_changed = (changed_fields.user_data or changed_fields.mapper
+      or changed_fields.layer) and not tables_equal(stored.user_data or {}, user_data)
     local changed = stored.name ~= (room.name or "Unknown")
       or stored.area ~= room.area
+      or (changed_fields.terrain and stored.terrain ~= room.terrain)
+      or (changed_fields.weight and stored.weight ~= room.weight)
       or (stored.flags or 0) ~= flags
       or stored.last_seen ~= (room.last_seen or lera.time())
       or user_data_changed
@@ -815,13 +851,22 @@ local function write_room_to_store(room, error_path, placement_opts)
         last_seen = room.last_seen or lera.time(),
       }
       if user_data_changed then fields.user_data = user_data end
+      if changed_fields.terrain and room.terrain ~= nil then fields.terrain = room.terrain
+      elseif changed_fields.terrain and stored.terrain ~= nil then
+        fields.terrain = native_map.NULL
+      end
+      if changed_fields.weight and room.weight ~= nil and stored.weight ~= room.weight then
+        fields.weight = room.weight
+      end
       if room.area ~= nil then fields.area = room.area
       elseif stored.area ~= nil then fields.area = native_map.NULL end
     end
   end
 
-  local position_changed = not stored or stored.x ~= (room.x or 0)
-    or stored.y ~= (room.y or 0) or stored.z ~= z
+  local positioned = room.x ~= nil and room.y ~= nil
+  local position_changed = not stored or stored.x ~= room.x
+    or stored.y ~= room.y or (positioned and stored.z ~= z)
+    or (not positioned and stored.z ~= nil)
   local existing_exits = stored and stored.exits or {}
   local desired_exits = {}
   for _, dir in ipairs(room.exits or {}) do
@@ -851,7 +896,7 @@ local function write_room_to_store(room, error_path, placement_opts)
 
   if not fields and not position_changed and #remove_dirs == 0
       and #add_dirs == 0 and not persist_ownership then
-    room._store_z = z
+    room._store_z = positioned and z or nil
     return store_write_result(error_path, true)
   end
 
@@ -860,9 +905,11 @@ local function write_room_to_store(room, error_path, placement_opts)
     local id = store_id
     if fields then id = store_must(native_map.upsert_room(fields)) end
     if position_changed then
-      if placement_opts and type(native_map.place) == "function" then
+      if not positioned then
+        store_must(native_map.clear_position(id))
+      elseif write_opts.resolve and type(native_map.place) == "function" then
         local placed, info_or_err = native_map.place(id, room.x or 0, room.y or 0, z,
-          placement_opts)
+          write_opts)
         if not placed and info_or_err == "no free position in radius" then
           store_must(native_map.set_position(id, room.x or 0, room.y or 0, z))
           placed_info = { x = room.x or 0, y = room.y or 0, z = z, shifted = false }
@@ -914,11 +961,13 @@ local function write_room_to_store(room, error_path, placement_opts)
     owned_store_exts[ext_id] = true
     if persist_ownership then mark_ownership_index_persisted() end
   end
-  room._store_z = z
+  room._store_z = positioned and z or nil
   room._store_layer = room.layer or "default"
   stored_room_by_ext[ext_id] = {
     id = result, ext_id = ext_id, name = room.name or "Unknown", area = room.area,
-    x = room.x or 0, y = room.y or 0, z = z, flags = flags,
+    x = room.x, y = room.y, z = positioned and z or nil, flags = flags,
+    weight = changed_fields.weight and room.weight or (stored and stored.weight) or 1,
+    terrain = changed_fields.terrain and room.terrain or (stored and stored.terrain),
     last_seen = room.last_seen or lera.time(), user_data = copy_table(user_data), exits = {},
   }
   for dir, target_ext in pairs(desired_exits) do
@@ -939,7 +988,7 @@ local function sync_legacy_all_rooms()
 end
 
 local function save_map(opts)
-  if native_map then return end
+  if native_map then return true end
   if not has_store then return true end
   opts = opts or {}
   if not opts.skip_sync then sync_legacy_all_rooms() end
@@ -965,6 +1014,11 @@ local function save_map(opts)
       y = room.y,
       layer = room.layer,
       virtual = room.virtual,
+      flags = room.flags,
+      weight = room.weight,
+      terrain = room.terrain,
+      user_data = copy_table(room.user_data),
+      exit_details = copy_table(room.exit_details),
       last_seen = room.last_seen,
     }
   end
@@ -974,7 +1028,35 @@ local function save_map(opts)
     store.save()
   end)
   if not ok then return false, err end
+  json_dirty = false
   return true
+end
+
+local function cancel_autosave()
+  if autosave_timer ~= nil and type(timer) == "table"
+      and type(timer.cancel) == "function" then
+    pcall(timer.cancel, autosave_timer)
+  end
+  autosave_timer = nil
+end
+
+local function run_autosave()
+  autosave_timer = nil
+  if not json_dirty then return end
+  local ok, err = save_map()
+  if not ok then store_write_result("autosave", false, err) end
+end
+
+local function schedule_autosave()
+  if native_map then return end
+  json_dirty = true
+  if type(timer) ~= "table" or type(timer.after) ~= "function" then
+    run_autosave()
+    return
+  end
+  cancel_autosave()
+  local ok, id = pcall(timer.after, AUTOSAVE_DELAY_MS, run_autosave)
+  if ok then autosave_timer = id end
 end
 
 local function rebuild_legacy_working()
@@ -1015,10 +1097,15 @@ local function load_legacy_data(data, character_key)
         area = room.area,
         exits = copy_table(room.exits or {}),
         connections = copy_table(room.connections or {}),
-        x = room.x or 0,
-        y = room.y or 0,
+        x = room.x,
+        y = room.y,
         layer = room.layer or "default",
         virtual = room.virtual or false,
+        flags = room.flags or 0,
+        weight = room.weight or 1,
+        terrain = room.terrain,
+        user_data = copy_table(room.user_data),
+        exit_details = copy_table(room.exit_details or {}),
         last_seen = room.last_seen or 0,
       }
     end
@@ -1126,6 +1213,7 @@ local function ensure_character_context()
     end
   end
   undo_stack = {}
+  redo_stack = {}
   advance_store_version()
   return true
 end
@@ -1544,6 +1632,11 @@ local function process_room(rid, name, exits, destinations, area, raw)
   local is_new_room = (room == nil)
 
   if not room then
+    local previous = map.current_room_id and map.rooms[map.current_room_id] or nil
+    local initial_x, initial_y = 0, 0
+    if previous and (previous.x == nil or previous.y == nil) then
+      initial_x, initial_y = nil, nil
+    end
     room = {
       id = rid,
       name = name,
@@ -1552,16 +1645,19 @@ local function process_room(rid, name, exits, destinations, area, raw)
       connections = {},
       exit_details = {},
       suppressed_connections = {},
-      x = 0,
-      y = 0,
+      x = initial_x,
+      y = initial_y,
       layer = map.current_layer,
       virtual = false,
       last_seen = lera.time(),
     }
     map.rooms[rid] = room
   else
-    room.name = name
-    if area then room.area = area end
+    local mapper_data = type(room.user_data) == "table"
+      and type(room.user_data.mapper) == "table" and room.user_data.mapper or {}
+    room.name = mapper_data.name_override or name
+    if mapper_data.area_override ~= nil then room.area = mapper_data.area_override
+    elseif area then room.area = area end
     room.last_seen = lera.time()
   end
 
@@ -1670,13 +1766,14 @@ local function process_room(rid, name, exits, destinations, area, raw)
         local back = direction_to(room.connections, previous_id)
         if back then dir = dir_reverse[back] end
       end
-      if dir and is_cardinal(dir) and not room.virtual then
+      if dir and is_cardinal(dir) and not room.virtual
+          and prev.x ~= nil and prev.y ~= nil then
         local offset = cardinal_offsets[dir]
         room.x = prev.x + offset[1]
         room.y = prev.y + offset[2]
         room.layer = prev.layer
         placed_relative = true
-      elseif dir then
+      elseif dir and prev.x ~= nil and prev.y ~= nil then
         room.layer = prev.layer .. "_" .. dir
         room.x = 0
         room.y = 0
@@ -1697,6 +1794,7 @@ local function process_room(rid, name, exits, destinations, area, raw)
   -- placement; older native builds retain their set_position behavior.
   write_room_to_store(room, nil,
     placed_relative and { resolve = "spiral" } or nil)
+  schedule_autosave()
   last_room_snapshot = { id = rid, signature = signature }
 end
 
@@ -2004,13 +2102,18 @@ local function edit_room(value)
   return room
 end
 
-local function push_undo(label, revert)
-  undo_stack[#undo_stack + 1] = { label = label, revert = revert }
+local function push_undo(label, revert, apply)
+  if suppress_undo then return end
+  undo_stack[#undo_stack + 1] = { label = label, revert = revert, apply = apply }
   if #undo_stack > UNDO_LIMIT then table.remove(undo_stack, 1) end
+  redo_stack = {}
 end
 
 local function room_edit_snapshot(room)
   return {
+    name = room.name, area = room.area, terrain = room.terrain,
+    user_data = copy_table(room.user_data), flags = room.flags,
+    weight = room.weight, virtual = room.virtual, last_seen = room.last_seen,
     x = room.x, y = room.y, layer = room.layer,
     store_z = room._store_z, store_layer = room._store_layer,
     exits = copy_table(room.exits or {}),
@@ -2021,6 +2124,10 @@ local function room_edit_snapshot(room)
 end
 
 local function restore_room_edit(room, snapshot)
+  room.name, room.area, room.terrain = snapshot.name, snapshot.area, snapshot.terrain
+  room.user_data, room.flags = copy_table(snapshot.user_data), snapshot.flags
+  room.weight, room.virtual, room.last_seen = snapshot.weight,
+    snapshot.virtual, snapshot.last_seen
   room.x, room.y, room.layer = snapshot.x, snapshot.y, snapshot.layer
   room._store_z, room._store_layer = snapshot.store_z, snapshot.store_layer
   room.exits = copy_table(snapshot.exits)
@@ -2030,7 +2137,62 @@ local function restore_room_edit(room, snapshot)
   if room.id == map.current_room_id then map.current_layer = room.layer or "default" end
 end
 
-local function refresh_stored_room(ext_id, store_id)
+local function sync_legacy_room(room)
+  legacy_all_rooms[room.id] = room_for_legacy_store(room, legacy_all_rooms[room.id])
+  return true
+end
+
+local refresh_stored_room
+
+local function apply_room_snapshot(room, snapshot, position_only, changed_fields)
+  if native_map then
+    local store_id, _, resolve_err = resolve_live_store_room(tostring(room.id))
+    if resolve_err then return nil, tostring(resolve_err) end
+    if not store_id then return nil, "room is not in the native map" end
+    if position_only then
+      local called, result, err
+      local positioned = snapshot.x ~= nil and snapshot.y ~= nil
+      local restored_z = snapshot.store_z
+      if positioned and restored_z == nil then
+        restored_z = z_for_layer(snapshot.area, snapshot.layer)
+      end
+      if not positioned then
+        if type(native_map.clear_position) ~= "function" then
+          return nil, "map.clear_position is unavailable"
+        end
+        called, result, err = pcall(native_map.clear_position, store_id)
+      else
+        called, result, err = pcall(native_map.set_position,
+          store_id, snapshot.x, snapshot.y, restored_z)
+      end
+      if not called then return nil, tostring(result) end
+      if not result then return nil, tostring(err or "native map operation failed") end
+      restore_room_edit(room, snapshot)
+      room._store_z = positioned and restored_z or nil
+      room._store_layer = snapshot.store_layer or snapshot.layer or "default"
+      advance_store_version()
+      local written, write_err = write_room_to_store(room, "room_move",
+        { changed_fields = { layer = true } })
+      if not written then
+        return nil, tostring(write_err or "native map operation failed")
+      end
+    else
+      restore_room_edit(room, snapshot)
+      local ok, err = write_room_to_store(room, "room_edit",
+        { changed_fields = changed_fields or {} })
+      if not ok then return nil, tostring(err or "native map operation failed") end
+    end
+  end
+  if not (native_map and position_only) then restore_room_edit(room, snapshot) end
+  if not native_map then
+    local ok, err = sync_legacy_room(room)
+    if not ok then return nil, err end
+  end
+  schedule_autosave()
+  return true
+end
+
+refresh_stored_room = function(ext_id, store_id)
   if not native_map then return end
   local ok, stored = pcall(native_map.get_room, store_id)
   if ok and stored then
@@ -2134,6 +2296,7 @@ local function move_room_impl(room_id, target, opts)
     local dir = normalize_dir(target:lower())
     local offset = position_offsets[dir]
     if not offset then return nil, "unknown movement direction '" .. target .. "'" end
+    if room.x == nil or room.y == nil then return nil, "room is unplaced" end
     x, y, z = room.x + offset[1], room.y + offset[2], current_z + offset[3]
   elseif type(target) == "table" then
     if target.dir then
@@ -2175,33 +2338,18 @@ local function move_room_impl(room_id, target, opts)
   room._store_layer = room.layer
   if room.id == map.current_room_id then map.current_layer = room.layer end
   if native_map then
-    refresh_stored_room(tostring(room.id), store_id)
+    local written, write_err = write_room_to_store(room, "room_move",
+      { changed_fields = { layer = true } })
+    if not written then return nil, tostring(write_err) end
     advance_store_version()
   else
     legacy_all_rooms[room.id] = room_for_legacy_store(room, legacy_all_rooms[room.id])
-    save_map()
   end
-
-  push_undo("move room " .. room.id, function()
-    if native_map then
-      local live_id, _, resolve_err = resolve_live_store_room(tostring(room.id))
-      if resolve_err then return nil, resolve_err end
-      local old_z = before.store_z
-      if old_z == nil then old_z = z_for_layer(room.area, before.layer) end
-      local called, result, err = pcall(native_map.set_position,
-        live_id, before.x, before.y, old_z)
-      if not called then return nil, tostring(result) end
-      if not result then return nil, tostring(err or "native map operation failed") end
-      refresh_stored_room(tostring(room.id), live_id)
-      advance_store_version()
-    end
-    restore_room_edit(room, before)
-    if not native_map then
-      legacy_all_rooms[room.id] = room_for_legacy_store(room, legacy_all_rooms[room.id])
-      save_map()
-    end
-    return true
-  end)
+  local after = room_edit_snapshot(room)
+  schedule_autosave()
+  push_undo("move room " .. room.id,
+    function() return apply_room_snapshot(room, before, true) end,
+    function() return apply_room_snapshot(room, after, true) end)
   return true, copy_table(info)
 end
 
@@ -2307,13 +2455,15 @@ local function exit_write_fields(snapshot)
   return fields
 end
 
-local function restore_native_exits(changes)
+local function restore_native_exits(changes, state_key)
+  state_key = state_key or "before"
   local function restore_all()
     for _, change in ipairs(changes) do
       store_must(native_map.remove_exit(change.store_id, change.dir))
-      if change.before then
+      local snapshot = change[state_key]
+      if snapshot then
         store_must(native_map.add_exit(change.store_id, change.dir,
-          exit_write_fields(change.before)))
+          exit_write_fields(snapshot)))
       end
     end
     return true
@@ -2326,6 +2476,31 @@ local function restore_native_exits(changes)
   end
   if not called then return nil, tostring(result) end
   if not result then return nil, tostring(err or "native map operation failed") end
+  return true
+end
+
+local function apply_exit_edit(changes, state_key, rooms)
+  if native_map then
+    local restored, restore_err = restore_native_exits(changes, state_key)
+    if not restored then return nil, restore_err end
+    local refreshed = {}
+    for _, change in ipairs(changes) do
+      if not refreshed[change.store_id] then
+        local ext_id = store_ext_by_id[change.store_id]
+        if ext_id then refresh_stored_room(ext_id, change.store_id) end
+        refreshed[change.store_id] = true
+      end
+    end
+    advance_store_version()
+  end
+  for _, item in ipairs(rooms) do
+    restore_room_edit(item.room, item[state_key])
+    if not native_map then
+      legacy_all_rooms[item.room.id] = room_for_legacy_store(item.room,
+        legacy_all_rooms[item.room.id])
+    end
+  end
+  schedule_autosave()
   return true
 end
 
@@ -2438,31 +2613,23 @@ function M.link_rooms(from_id, dir, to_id, opts)
       sync_memory_exit_from_stored(destination, reverse,
         stored_room_by_ext[tostring(destination.id)])
     end
+    for _, change in ipairs(native_changes) do
+      change.after = native_exit_snapshot(change.store_id, change.dir)
+    end
     advance_store_version()
   else
     legacy_all_rooms[from.id] = room_for_legacy_store(from, legacy_all_rooms[from.id])
     legacy_all_rooms[destination.id] = room_for_legacy_store(destination,
       legacy_all_rooms[destination.id])
-    save_map()
   end
-  push_undo("link " .. from.id .. " " .. dir, function()
-    if native_map then
-      local restored, restore_err = restore_native_exits(native_changes)
-      if not restored then return nil, restore_err end
-      refresh_stored_room(tostring(from.id), from_store)
-      refresh_stored_room(tostring(destination.id), to_store)
-      advance_store_version()
-    end
-    restore_room_edit(from, from_before)
-    restore_room_edit(destination, to_before)
-    if not native_map then
-      legacy_all_rooms[from.id] = room_for_legacy_store(from, legacy_all_rooms[from.id])
-      legacy_all_rooms[destination.id] = room_for_legacy_store(destination,
-        legacy_all_rooms[destination.id])
-      save_map()
-    end
-    return true
-  end)
+  local rooms = {
+    { room = from, before = from_before, after = room_edit_snapshot(from) },
+    { room = destination, before = to_before, after = room_edit_snapshot(destination) },
+  }
+  schedule_autosave()
+  push_undo("link " .. from.id .. " " .. dir,
+    function() return apply_exit_edit(native_changes, "before", rooms) end,
+    function() return apply_exit_edit(native_changes, "after", rooms) end)
   return true
 end
 
@@ -2549,6 +2716,9 @@ function M.unlink_rooms(from_id, dir, opts)
   if native_map then
     refresh_stored_room(tostring(from.id), from_store)
     if destination and to_store then refresh_stored_room(tostring(destination.id), to_store) end
+    for _, change in ipairs(native_changes) do
+      change.after = native_exit_snapshot(change.store_id, change.dir)
+    end
     advance_store_version()
   else
     legacy_all_rooms[from.id] = room_for_legacy_store(from, legacy_all_rooms[from.id])
@@ -2556,28 +2726,19 @@ function M.unlink_rooms(from_id, dir, opts)
       legacy_all_rooms[destination.id] = room_for_legacy_store(destination,
         legacy_all_rooms[destination.id])
     end
-    save_map()
   end
-  push_undo("unlink " .. from.id .. " " .. dir, function()
-    if native_map then
-      local restored, restore_err = restore_native_exits(native_changes)
-      if not restored then return nil, restore_err end
-      refresh_stored_room(tostring(from.id), from_store)
-      if destination and to_store then refresh_stored_room(tostring(destination.id), to_store) end
-      advance_store_version()
-    end
-    restore_room_edit(from, from_before)
-    if destination and to_before then restore_room_edit(destination, to_before) end
-    if not native_map then
-      legacy_all_rooms[from.id] = room_for_legacy_store(from, legacy_all_rooms[from.id])
-      if destination then
-        legacy_all_rooms[destination.id] = room_for_legacy_store(destination,
-          legacy_all_rooms[destination.id])
-      end
-      save_map()
-    end
-    return true
-  end)
+  local rooms = {
+    { room = from, before = from_before, after = room_edit_snapshot(from) },
+  }
+  if destination and to_before then
+    rooms[#rooms + 1] = {
+      room = destination, before = to_before, after = room_edit_snapshot(destination),
+    }
+  end
+  schedule_autosave()
+  push_undo("unlink " .. from.id .. " " .. dir,
+    function() return apply_exit_edit(native_changes, "before", rooms) end,
+    function() return apply_exit_edit(native_changes, "after", rooms) end)
   return true
 end
 
@@ -2589,8 +2750,321 @@ function M.undo()
     undo_stack[#undo_stack + 1] = entry
     return nil, tostring(ok and err or result)
   end
+  redo_stack[#redo_stack + 1] = entry
   return true, entry.label
 end
+
+function M.redo()
+  local entry = table.remove(redo_stack)
+  if not entry then return nil, "nothing to redo" end
+  if type(entry.apply) ~= "function" then
+    redo_stack[#redo_stack + 1] = entry
+    return nil, "operation cannot be redone"
+  end
+  local ok, result, err = pcall(entry.apply)
+  if not ok or not result then
+    redo_stack[#redo_stack + 1] = entry
+    return nil, tostring(ok and err or result)
+  end
+  undo_stack[#undo_stack + 1] = entry
+  if #undo_stack > UNDO_LIMIT then table.remove(undo_stack, 1) end
+  return true, entry.label
+end
+
+local function edit_room_field(room_id, label, changed_fields, mutate)
+  ensure_character_context()
+  maybe_activate_native_map()
+  local room, room_err = edit_room(room_id)
+  if not room then return nil, room_err end
+  local before = room_edit_snapshot(room)
+  mutate(room)
+  local after = room_edit_snapshot(room)
+  local ok, err = apply_room_snapshot(room, after, false, changed_fields)
+  if not ok then restore_room_edit(room, before); return nil, err end
+  push_undo(label .. " " .. room.id,
+    function() return apply_room_snapshot(room, before, false, changed_fields) end,
+    function() return apply_room_snapshot(room, after, false, changed_fields) end)
+  return true, room
+end
+
+function M.rename_room(room_id, name)
+  if type(name) ~= "string" or name:match("^%s*$") then
+    return nil, "room name must be non-empty"
+  end
+  name = name:match("^%s*(.-)%s*$")
+  return edit_room_field(room_id, "rename room",
+    { mapper = { name_override = true } }, function(room)
+      room.name = name
+      local data = type(room.user_data) == "table" and copy_table(room.user_data) or {}
+      if type(data.mapper) ~= "table" then data.mapper = {} end
+      data.mapper.name_override = name
+      room.user_data = data
+    end)
+end
+
+function M.set_room_area(area, room_id)
+  if type(area) ~= "string" or area:match("^%s*$") then
+    return nil, "area name must be non-empty"
+  end
+  area = area:match("^%s*(.-)%s*$")
+  return edit_room_field(room_id, "set room area",
+    { mapper = { area_override = true } }, function(room)
+      room.area = area
+      local data = type(room.user_data) == "table" and copy_table(room.user_data) or {}
+      if type(data.mapper) ~= "table" then data.mapper = {} end
+      data.mapper.area_override = area
+      room.user_data = data
+    end)
+end
+
+function M.set_room_note(note, room_id)
+  if note ~= nil and type(note) ~= "string" then return nil, "note must be a string" end
+  return edit_room_field(room_id, note == nil and "clear room note" or "set room note",
+    { user_data = { note = true } },
+    function(room)
+      local data = type(room.user_data) == "table" and copy_table(room.user_data) or {}
+      if note == nil or note == "" then data.note = nil else data.note = note end
+      room.user_data = next(data) and data or {}
+    end)
+end
+
+function M.set_room_terrain(terrain, room_id)
+  if terrain ~= nil and (type(terrain) ~= "string" or terrain:match("^%s*$")) then
+    return nil, "terrain must be a non-empty string"
+  end
+  return edit_room_field(room_id,
+    terrain == nil and "clear room terrain" or "set room terrain",
+    { terrain = true },
+    function(room) room.terrain = terrain end)
+end
+
+function M.unplace_room(room_id)
+  ensure_character_context()
+  maybe_activate_native_map()
+  local room, room_err = edit_room(room_id)
+  if not room then return nil, room_err end
+  local before = room_edit_snapshot(room)
+  local after = room_edit_snapshot(room)
+  after.x, after.y, after.store_z = nil, nil, nil
+  local ok, err = apply_room_snapshot(room, after, true)
+  if not ok then return nil, err end
+  push_undo("unplace room " .. room.id,
+    function() return apply_room_snapshot(room, before, true) end,
+    function() return apply_room_snapshot(room, after, true) end)
+  return true, room
+end
+
+local function snapshot_deleted_room(room)
+  local state = {
+    room = room, snapshot = room_edit_snapshot(room), incoming = {},
+    native_incoming = {}, was_current = map.current_room_id == room.id, waypoints = {},
+  }
+  for name, id in pairs(map.waypoints) do
+    if id == room.id then state.waypoints[name] = true end
+  end
+  for _, source in pairs(map.rooms) do
+    if source.id ~= room.id then
+      for dir, destination in pairs(source.connections or {}) do
+        if destination == room.id then
+          state.incoming[#state.incoming + 1] = {
+            room = source, dir = dir, snapshot = room_edit_snapshot(source),
+          }
+        end
+      end
+    end
+  end
+  if native_map and type(native_map.incoming) == "function" then
+    local store_id = room_store_id(room.id)
+    local incoming = {}
+    if store_id then
+      local called, result, err = pcall(native_map.incoming, store_id)
+      if called and result then incoming = result
+      elseif not called or err ~= nil then
+        store_write_result("room_delete", false, called and err or result)
+      end
+    end
+    for _, item in ipairs(incoming or {}) do
+      state.native_incoming[#state.native_incoming + 1] = {
+        from = item.from, from_ext = store_ext_by_id[item.from], dir = item.dir,
+        exit = native_exit_snapshot(item.from, item.dir),
+      }
+    end
+  end
+  return state
+end
+
+local function delete_room_state(state)
+  local room = state.room
+  if native_map then
+    local store_id, _, resolve_err = resolve_live_store_room(tostring(room.id))
+    if resolve_err then return nil, tostring(resolve_err) end
+    if not store_id then return nil, "room is not in the native map" end
+    local native_incoming = {}
+    if type(native_map.incoming) == "function" then
+      local called, result, err = pcall(native_map.incoming, store_id)
+      if not called or result == nil then
+        return nil, tostring(called and err or result or "native map operation failed")
+      end
+      native_incoming = result
+    end
+    local function remove_native()
+      for _, incoming in ipairs(native_incoming or {}) do
+        store_must(native_map.remove_exit(incoming.from, incoming.dir))
+      end
+      return store_must(native_map.delete_room(store_id))
+    end
+    local ok, result = pcall(function()
+      if type(native_map.batch) == "function" then return native_map.batch(remove_native) end
+      return remove_native()
+    end)
+    if not ok or not result then return nil, tostring(result or "native map operation failed") end
+    invalidate_cached_store_row(tostring(room.id), store_id)
+    owned_store_ids[store_id], owned_store_exts[tostring(room.id)] = nil, nil
+    advance_store_version()
+  end
+  for _, incoming in ipairs(state.incoming) do remove_memory_exit(incoming.room, incoming.dir) end
+  map.rooms[room.id], legacy_all_rooms[room.id] = nil, nil
+  for name in pairs(state.waypoints) do map.waypoints[name] = nil end
+  if map.current_room_id == room.id then map.current_room_id = nil end
+  schedule_autosave()
+  return true
+end
+
+local function restore_deleted_room(state)
+  local room = state.room
+  restore_room_edit(room, state.snapshot)
+  map.rooms[room.id] = room
+  if native_map then
+    local ok, err = write_room_to_store(room, "room_restore")
+    if not ok then map.rooms[room.id] = nil; return nil, tostring(err) end
+  else
+    legacy_all_rooms[room.id] = room_for_legacy_store(room)
+  end
+  if native_map then
+    local to_store = room_store_id(room.id)
+    for _, incoming in ipairs(state.native_incoming or {}) do
+      local from_store = incoming.from_ext and native_map.room_by_ext(incoming.from_ext)
+        or incoming.from
+      if from_store and incoming.exit then
+        local fields = exit_write_fields(incoming.exit)
+        fields.to, fields.to_ext = to_store, nil
+        local ok, result, err = pcall(native_map.add_exit, from_store, incoming.dir, fields)
+        if not ok or not result then return nil, tostring(ok and err or result) end
+      end
+    end
+  end
+  for _, incoming in ipairs(state.incoming) do
+    restore_room_edit(incoming.room, incoming.snapshot)
+    if native_map then
+      local from_store = room_store_id(incoming.room.id)
+      refresh_stored_room(tostring(incoming.room.id), from_store)
+    else
+      legacy_all_rooms[incoming.room.id] = room_for_legacy_store(incoming.room)
+    end
+  end
+  for name in pairs(state.waypoints) do map.waypoints[name] = room.id end
+  if native_map and type(native_map.set_waypoint) == "function" then
+    local store_id = room_store_id(room.id)
+    for name in pairs(state.waypoints) do
+      local ok, result, err = pcall(native_map.set_waypoint, name, store_id)
+      if not ok or not result then return nil, tostring(ok and err or result) end
+    end
+  end
+  if state.was_current then map.current_room_id = room.id end
+  if native_map then
+    advance_store_version()
+  end
+  schedule_autosave()
+  return true
+end
+
+function M.delete_room(room_id)
+  ensure_character_context()
+  maybe_activate_native_map()
+  local room, room_err = edit_room(room_id)
+  if not room then return nil, room_err end
+  local state = snapshot_deleted_room(room)
+  local ok, err = delete_room_state(state)
+  if not ok then return nil, err end
+  push_undo("delete room " .. room.id,
+    function() return restore_deleted_room(state) end,
+    function() return delete_room_state(state) end)
+  return true, room.id
+end
+
+local function next_edit_room_id()
+  local id = 1
+  for existing in pairs(map.rooms) do if existing >= id then id = existing + 1 end end
+  if native_map and type(native_map.room_by_ext) == "function" then
+    while native_map.room_by_ext(tostring(id)) do id = id + 1 end
+  end
+  return id
+end
+
+function M.dig_room(dir, name, opts)
+  ensure_character_context()
+  maybe_activate_native_map()
+  opts = opts or {}
+  local current, current_err = edit_room(nil)
+  if not current then return nil, current_err end
+  dir = type(dir) == "string" and normalize_dir(dir) or nil
+  local offset = dir and position_offsets[dir] or nil
+  if not offset then return nil, "dig direction must be a map direction" end
+  if opts.force and opts.spiral then return nil, "force and spiral are mutually exclusive" end
+  local z = current._store_z
+  if z == nil then z = z_for_layer(current.area, current.layer) end
+  if current.x == nil or current.y == nil then return nil, "current room is unplaced" end
+  local id = next_edit_room_id()
+  local room = {
+    id = id, name = name and name ~= "" and name or "New room", area = current.area,
+    exits = {}, connections = {}, exit_details = {}, suppressed_connections = {},
+    x = current.x + offset[1], y = current.y + offset[2],
+    layer = layer_for_z(current.area, z + offset[3]), _store_z = z + offset[3],
+    virtual = false, last_seen = lera.time(), user_data = {},
+  }
+  map.rooms[id] = room
+  if native_map then
+    local written, write_err = write_room_to_store(room, "dig")
+    if not written then map.rooms[id] = nil; return nil, write_err end
+  end
+  local placed, info, store_id = place_room(room, room.x, room.y, room._store_z, opts)
+  if not placed then
+    if native_map then
+      local doomed = snapshot_deleted_room(room)
+      delete_room_state(doomed)
+    else
+      map.rooms[id] = nil
+    end
+    return nil, info, store_id
+  end
+  room.x, room.y, room._store_z = info.x, info.y, info.z
+  room.layer = layer_for_z(room.area, info.z)
+  local written, write_err = write_room_to_store(room, "dig")
+  if not written then map.rooms[id] = nil; return nil, write_err end
+  local previous_suppress_undo = suppress_undo
+  suppress_undo = true
+  local called, linked, link_err = pcall(M.link_rooms, current.id, dir, id, opts)
+  suppress_undo = previous_suppress_undo
+  if not called or not linked then
+    local cleanup = snapshot_deleted_room(room)
+    delete_room_state(cleanup)
+    return nil, called and link_err or tostring(linked)
+  end
+  local state = snapshot_deleted_room(room)
+  push_undo("dig room " .. id,
+    function() return delete_room_state(state) end,
+    function() return restore_deleted_room(state) end)
+  return true, room
+end
+
+-- Concise aliases for callers that mirror the /map editor verbs.
+M.dig = M.dig_room
+M.delete = M.delete_room
+M.rename = M.rename_room
+M.set_area = M.set_room_area
+M.set_note = M.set_room_note
+M.set_terrain = M.set_room_terrain
+M.unplace = M.unplace_room
 
 local function parse_command_line(text)
   local words = {}
@@ -2827,6 +3301,9 @@ local function mutate_current(kind, value, dir)
   else ok, result, err = pcall(setter, store_id, value) end
   if not ok then return nil, tostring(result) end
   if not result then return nil, tostring(err or "native map operation failed") end
+  if kind == "weight" and not dir then
+    map.rooms[map.current_room_id].weight = value
+  end
   advance_store_version()
   return true
 end
@@ -2853,6 +3330,78 @@ local function handle_weight_command(value, dir)
   print("[mapper] " .. subject .. " weight set to " .. weight)
 end
 
+local function handle_dig_command(args)
+  if not args[2] then
+    print("[mapper] Usage: /map dig <dir> [name] [--oneway] [--reverse <dir>]"
+      .. " [--command <cmd>] [--force|--spiral]")
+    return
+  end
+  local opts, name_parts, i = {}, {}, 3
+  while i <= #args do
+    local value = args[i]
+    if value == "--oneway" then opts.oneway = true
+    elseif value == "--force" then opts.force = true
+    elseif value == "--spiral" then opts.spiral = true
+    elseif value == "--reverse" or value == "--command" then
+      if not args[i + 1] then print("[mapper] Missing value for " .. value); return end
+      if value == "--reverse" then opts.reverse_dir = args[i + 1]
+      else opts.command = args[i + 1] end
+      i = i + 1
+    elseif value:sub(1, 2) == "--" then
+      print("[mapper] Unknown dig option: " .. value); return
+    else name_parts[#name_parts + 1] = value end
+    i = i + 1
+  end
+  local ok, room_or_err, collision = M.dig_room(args[2], table.concat(name_parts, " "), opts)
+  if not ok then print_move_error(room_or_err, collision); return end
+  print("[mapper] Dug " .. args[2] .. " to " .. room_or_err.name
+    .. " (id=" .. room_or_err.id .. ")")
+end
+
+local function parse_room_id_option(args, start_at)
+  local parts, room_id, i = {}, nil, start_at
+  while i <= #args do
+    if args[i] == "--id" then
+      if not args[i + 1] then return nil, nil, "missing value for --id" end
+      room_id = valid_room_id(args[i + 1])
+      if not room_id then return nil, nil, "invalid room id" end
+      i = i + 1
+    else parts[#parts + 1] = args[i] end
+    i = i + 1
+  end
+  return parts, room_id
+end
+
+local function handle_rename_command(args)
+  local parts, room_id, err = parse_room_id_option(args, 2)
+  if err or not parts or #parts == 0 then
+    print("[mapper] Usage: /map rename [--id <room_id>] <new name>")
+    return
+  end
+  local ok, room_or_err = M.rename_room(room_id, table.concat(parts, " "))
+  if not ok then print("[mapper] Could not rename room: " .. tostring(room_or_err)); return end
+  print("[mapper] Renamed room " .. room_or_err.id .. " to " .. room_or_err.name)
+end
+
+local function handle_note_command(args)
+  local room, err = edit_room(nil)
+  if not room then print("[mapper] Could not read note: " .. err); return end
+  if not args[2] then
+    local note = type(room.user_data) == "table" and room.user_data.note or nil
+    print("[mapper] Note: " .. (note and note ~= "" and note or "(none)"))
+    return
+  end
+  local clear = args[2] == "--clear" and #args == 2
+  if args[2]:sub(1, 2) == "--" and not clear then
+    print("[mapper] Usage: /map note [text|--clear]"); return
+  end
+  local note = clear and nil or table.concat(args, " ", 2)
+  if clear then note = nil end
+  local ok, room_or_err = M.set_room_note(note)
+  if not ok then print("[mapper] Could not update note: " .. tostring(room_or_err)); return end
+  print(clear and "[mapper] Note cleared" or "[mapper] Note updated")
+end
+
 local function handle_map_command(args)
   local cmd = args[1] or "help"
 
@@ -2870,11 +3419,26 @@ local function handle_map_command(args)
     local room = map.rooms[map.current_room_id]
     if room then
       print("[mapper] Room: " .. room.name .. " (id=" .. room.id .. ")")
-      print("[mapper] Position: " .. room.x .. "," .. room.y .. " layer=" .. room.layer)
+      local position = room.x ~= nil and room.y ~= nil
+        and (room.x .. "," .. room.y .. " layer=" .. tostring(room.layer)) or "unplaced"
+      print("[mapper] Position: " .. position)
+      print("[mapper] Area: " .. tostring(room.area or "(none)"))
+      print("[mapper] Terrain: " .. tostring(room.terrain or "(none)"))
+      local note = type(room.user_data) == "table" and room.user_data.note or nil
+      print("[mapper] Note: " .. tostring(note or "(none)"))
       print("[mapper] Exits: " .. table.concat(room_exit_labels(room), ", "))
       local conn_count = 0
       for _ in pairs(room.connections) do conn_count = conn_count + 1 end
       print("[mapper] Connections: " .. conn_count)
+    end
+    local persistence = M.stats()
+    if persistence.pending_writes ~= nil then
+      print("[mapper] Pending writes: " .. persistence.pending_writes)
+      print("[mapper] Dirty: " .. tostring(persistence.dirty))
+      print("[mapper] Writer healthy: " .. tostring(persistence.writer_healthy))
+      print("[mapper] Commit count: " .. tostring(persistence.commit_count))
+    elseif not native_map then
+      print("[mapper] Persistence: legacy mapper.json")
     end
 
   elseif cmd == "resync" then
@@ -2886,6 +3450,45 @@ local function handle_map_command(args)
   elseif cmd == "move" then
     handle_move_command(args)
 
+  elseif cmd == "dig" then
+    handle_dig_command(args)
+
+  elseif cmd == "delete" then
+    local ok, id_or_err = M.delete_room(args[2])
+    if ok then print("[mapper] Deleted room " .. id_or_err)
+    else print("[mapper] Could not delete room: " .. tostring(id_or_err)) end
+
+  elseif cmd == "rename" then
+    handle_rename_command(args)
+
+  elseif cmd == "area" then
+    if not args[2] then print("[mapper] Usage: /map area <area name>")
+    else
+      local ok, room_or_err = M.set_room_area(table.concat(args, " ", 2))
+      if ok then print("[mapper] Area set to " .. room_or_err.area)
+      else print("[mapper] Could not set area: " .. tostring(room_or_err)) end
+    end
+
+  elseif cmd == "note" then
+    handle_note_command(args)
+
+  elseif cmd == "terrain" then
+    if not args[2] then print("[mapper] Usage: /map terrain <terrain|--clear>")
+    else
+      local clear = args[2] == "--clear" and #args == 2
+      local terrain = clear and nil or table.concat(args, " ", 2)
+      if clear then terrain = nil end
+      local ok, room_or_err = M.set_room_terrain(terrain)
+      if ok then print(clear and "[mapper] Terrain cleared"
+          or "[mapper] Terrain set to " .. tostring(room_or_err.terrain))
+      else print("[mapper] Could not set terrain: " .. tostring(room_or_err)) end
+    end
+
+  elseif cmd == "unplace" then
+    local ok, room_or_err = M.unplace_room(args[2])
+    if ok then print("[mapper] Unplaced room " .. room_or_err.id)
+    else print("[mapper] Could not unplace room: " .. tostring(room_or_err)) end
+
   elseif cmd == "link" then
     handle_link_command(args)
 
@@ -2896,6 +3499,15 @@ local function handle_map_command(args)
     local ok, label_or_err = M.undo()
     if ok then print("[mapper] Undid " .. label_or_err)
     else print("[mapper] " .. tostring(label_or_err)) end
+
+  elseif cmd == "redo" then
+    local ok, label_or_err = M.redo()
+    if ok then print("[mapper] Redid " .. label_or_err)
+    else print("[mapper] " .. tostring(label_or_err)) end
+
+  elseif cmd == "save" then
+    local ok, err = M.save()
+    if not ok then print("[mapper] Save failed: " .. tostring(err)) end
 
   elseif cmd == "lock" then
     handle_lock_command(true, args[2])
@@ -2997,6 +3609,12 @@ local function handle_map_command(args)
     print("[mapper] Waypoints: " .. s.waypoints)
     print("[mapper] Layers: " .. #s.layers)
     print("[mapper] Mapping: always on")
+    if s.pending_writes ~= nil then print("[mapper] Pending writes: " .. s.pending_writes) end
+    if s.dirty ~= nil then print("[mapper] Dirty: " .. tostring(s.dirty)) end
+    if s.writer_healthy ~= nil then
+      print("[mapper] Writer healthy: " .. tostring(s.writer_healthy))
+    end
+    if s.commit_count ~= nil then print("[mapper] Commit count: " .. s.commit_count) end
     if s.store_error then print("[mapper] Last map store error: " .. s.store_error) end
     for path, err in pairs(s.store_errors or {}) do
       print("[mapper] Last " .. path:gsub("_", " ") .. " error: " .. err)
@@ -3057,9 +3675,17 @@ local function handle_map_command(args)
     print("  /map go <target> [--locked] [--show] - route to waypoint, room id, or name")
     print("  /map move <x> <y> [z] [--force|--spiral] - move the current room")
     print("  /map move <dir> [--force|--spiral] - move it relative to its position")
+    print("  /map dig <dir> [name] [--oneway] [--reverse <dir>] [--command <cmd>] [--force|--spiral]")
+    print("  /map delete [room_id]  - delete a room and all links")
+    print("  /map rename [--id <id>] <name> - rename current or selected room")
+    print("  /map area <area name>  - set the current room area")
+    print("  /map note [text|--clear] - view, set, or clear the current room note")
+    print("  /map terrain <name|--clear> - set or clear terrain")
+    print("  /map unplace [room_id] - clear a room position")
     print("  /map link <dir|\"command\"> <id> [--oneway] [--reverse <dir>] [--command <cmd>]")
     print("  /map unlink <dir|\"command\"> [--oneway] [--reverse <dir>]")
-    print("  /map undo               - undo the last move, link, or unlink")
+    print("  /map undo / redo        - undo or redo the last editor operation")
+    print("  /map save               - save now and flush the native map writer")
     print("  /map wp <name>          - set waypoint here")
     print("  /map wps                - list waypoints")
     print("  /map delwp <name>       - delete waypoint")
@@ -3241,6 +3867,7 @@ function M.render(rect, opts)
     current_is_unmapped = false
     break
   end
+  if current.x == nil or current.y == nil then current_is_unmapped = true end
 
   -- Find all rooms in current layer
   local layer_rooms = {}
@@ -3273,6 +3900,12 @@ function M.render(rect, opts)
   end
 
   local function room_to_grid(room)
+    if room.id == map.current_room_id and (current.x == nil or current.y == nil) then
+      return center_gx, center_gy
+    end
+    if room.x == nil or room.y == nil or current.x == nil or current.y == nil then
+      return nil, nil
+    end
     local gx = center_gx + (room.x - current.x) * 2
     local gy = center_gy + (room.y - current.y) * 2
     return gx, gy
@@ -3281,7 +3914,7 @@ function M.render(rect, opts)
   -- Place rooms
   for id, room in pairs(layer_rooms) do
     local gx, gy = room_to_grid(room)
-    if gx >= 1 and gx <= grid_w and gy >= 1 and gy <= grid_h then
+    if gx and gx >= 1 and gx <= grid_w and gy >= 1 and gy <= grid_h then
       if id == map.current_room_id then
         grid[gy][gx] = chars.current
       elseif room_waypoints[id] then
@@ -3314,7 +3947,7 @@ function M.render(rect, opts)
     local gx, gy = room_to_grid(room)
 
     -- Draw all exits as connection lines
-    for _, exit in ipairs(room.exits or {}) do
+    for _, exit in ipairs(gx and room.exits or {}) do
       local offset = cardinal_offsets[exit]
       if offset then
         local cx = gx + offset[1]
@@ -3797,6 +4430,7 @@ function M.clear()
   map.current_layer = "default"
   map.waypoints = {}
   undo_stack = {}
+  redo_stack = {}
   save_map()
   print("[mapper] Map cleared")
   return true
@@ -3837,7 +4471,7 @@ function M.stats()
     table.insert(layer_list, { name = layer, rooms = count })
   end
 
-  return {
+  local result = {
     rooms = room_count,
     connections = connection_count,
     virtual_rooms = virtual_count,
@@ -3849,12 +4483,34 @@ function M.stats()
     store_error = last_store_error,
     store_errors = copy_table(store_errors),
   }
+  if native_map and type(native_map.stats) == "function" then
+    local ok, native_stats = pcall(native_map.stats)
+    if ok and type(native_stats) == "table" then
+      for _, key in ipairs({"pending_writes", "commit_count", "dirty", "writer_healthy"}) do
+        result[key] = native_stats[key]
+      end
+    end
+  end
+  return result
 end
 
 -- Force save
-function M.save()
-  save_map()
-  print("[mapper] Saved")
+function M.save(opts)
+  opts = opts or {}
+  cancel_autosave()
+  local saved, save_err = save_map()
+  if not saved then return nil, tostring(save_err) end
+  if native_map and type(native_map.flush) == "function" then
+    local ok, result, err = pcall(native_map.flush)
+    if not ok or not result then
+      local message = tostring(ok and err or result or "native map flush failed")
+      store_write_result("flush", false, message)
+      return nil, message
+    end
+    poll_async_writer_error()
+  end
+  if not opts.quiet then print("[mapper] Saved") end
+  return true
 end
 
 --------------------------------------------------------------------------------
@@ -3867,7 +4523,8 @@ local function register_command()
   -- or /mapper: those have no space after "/map".
   local id, err = command.register({
     name = "/map",
-    usage = "/map [status|go <target> [--locked] [--show]|move ...|link ...|unlink ...|undo|wp <name>|wps|"
+    usage = "/map [status|go <target> [--locked] [--show]|move ...|dig ...|delete [id]|"
+      .. "rename ...|area ...|note ...|terrain ...|unplace [id]|link ...|unlink ...|undo|redo|save|wp <name>|wps|"
       .. "delwp <name>|find <name>|lock [dir]|unlock [dir]|weight <n> [dir]|"
       .. "stats|vr [forget <id>|purge <id> confirm]|clear]",
     summary = "Room mapping, pathfinding, and waypoints",
@@ -3907,6 +4564,9 @@ function M.on_load()
   native_map_resolution_attempted = false
   last_room_snapshot = nil
   undo_stack = {}
+  redo_stack = {}
+  cancel_autosave()
+  json_dirty = false
   load_map()
 
   -- Register roominfo callback: it is the sole GMCP Room.* subscriber.
@@ -3937,9 +4597,18 @@ function M.on_load()
   print("[mapper] Loaded: " .. stats.rooms .. " rooms, " .. stats.waypoints .. " waypoints" .. persist_note)
 end
 
+function M.on_disconnect()
+  cancel_autosave()
+  if native_map then return true end
+  local ok, err = M.save({ quiet = true })
+  if not ok then print("[mapper] Disconnect save failed: " .. tostring(err)) end
+  return ok, err
+end
+
 function M.on_unload()
   local saved_legacy = native_map == nil
-  save_map()
+  local ok, err = M.save({ quiet = true })
+  if not ok then print("[mapper] Unload save failed: " .. tostring(err)) end
 
   -- Unregister roominfo callback
   if roominfo_callback_id then

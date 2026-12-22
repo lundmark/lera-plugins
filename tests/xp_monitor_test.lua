@@ -62,6 +62,9 @@ local function frame(t) handlers["Char.XP"]("Char.XP", t) end
 
 -- ---- first frame seeds, never attributes ------------------------------------
 died_cb(nil, "a rabid weasel")
+frame({ to_next = 50000 })
+frame({ xp = "unknown" })
+saves, redraws = 0, 0
 xp.open()
 frame({ xp = 4000000, to_next = 50000, to_spend = 1200, gain30 = 0,
         per_hour = 0, eta_secs = 0, maxed = 0, modifier = 0 })
@@ -142,6 +145,14 @@ check("reset clears the kill list", #stored.kills == 0, #stored.kills)
 -- ---- unload -----------------------------------------------------------------
 xp.on_unload()
 check("unsubscribes on unload", removed[1] == "Char.XP", removed[1])
+
+xp.on_load()
+died_cb(nil, "before the first XP reading")
+frame({ gain30 = 12 })
+frame({ xp = 6000000 })
+frame({ xp = 6000100 })
+check("partial frames and a stale victim cannot claim the first gains", #stored.kills == 0)
+xp.on_unload()
 
 print(failures == 0 and "ALL XP_MONITOR TESTS PASSED"
       or (failures .. " XP_MONITOR TEST(S) FAILED"))

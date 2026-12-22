@@ -85,14 +85,16 @@ end
 local function on_frame(_, data)
   if type(data) ~= "table" then return end
   local modified = false
-  local first_frame = not seen_frame
   local n = tonumber(data.xp)
+  local first_reading = n and not seen_frame
   if n then
     -- Attribution needs a previous reading to subtract from. The first frame
     -- after a load has none (state.total is whatever was saved, or 0), so it
     -- only seeds -- otherwise a stale pending_kill would be credited with the
     -- character's entire lifetime xp.
+    if first_reading then pending_kill = nil end
     local gain = seen_frame and (n - (state.total or 0)) or 0
+    seen_frame = true
     modified = update("total", n)
     if state.baseline == 0 then
       modified = update("baseline", n) or modified
@@ -112,8 +114,7 @@ local function on_frame(_, data)
   modified = update("eta", tonumber(data.eta_secs) or state.eta) or modified
   modified = update("modifier", tonumber(data.modifier) or 0) or modified
   modified = update("max", (tonumber(data.maxed) or 0) == 1) or modified
-  seen_frame = true
-  if (modified or first_frame) and popup_open then ui.dirty() end
+  if (modified or first_reading) and popup_open then ui.dirty() end
   if modified or save_pending then save() end
 end
 M.on_gmcp = on_frame   -- exposed for tests and for profiles that fan GMCP out themselves
@@ -124,6 +125,7 @@ function M.close() close_popup() end
 function M.toggle() toggle() end
 
 function M.on_load()
+  pending_kill, seen_frame = nil, false
   store.load(); local saved=store.get(); if type(saved)=="table" then state=saved; state.kills=state.kills or {} end
   gmcp_id = gmcp.on("Char.XP", on_frame)
   local k=plugin.get("kill_trigger"); if k and k.on_monster_died then kill_listener=k.on_monster_died(function(_,victim) pending_kill=victim end) end
