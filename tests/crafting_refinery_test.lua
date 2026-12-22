@@ -166,6 +166,10 @@ state.apply("Buildings", {
 local grouped = table.concat(refinery.lines(90), "\n")
 check("missing refinery skill metadata keeps allocation status",
       not grouped:find("Syncing") and grouped:find("allocated") and grouped:find("available"))
+local unskilled = commands_at(90)
+check("missing skill metadata allows both allocation directions",
+      unskilled["crefine allocate science Smart Alloy -5"]
+      and unskilled["crefine allocate science Smart Glass +5"])
 local pos = 0
 for _, label in ipairs({ "Chaos", "Fleshworks", "Rift Foundry", "Fantasy",
   "Crystal Refinery", "Science", "Alloy Works", "Other", "Unknown Refinery" }) do

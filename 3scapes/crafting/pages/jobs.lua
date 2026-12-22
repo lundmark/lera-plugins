@@ -162,9 +162,10 @@ end
 
 local function funding_text(build)
   local global = build.global == 1
-  local token = build.token or "tier"
-  if build.realm and build.realm ~= "" and not token:lower():find(build.realm:lower(), 1, true) then
-    token = token .. " " .. build.realm
+  local token = type(build.token) == "string" and build.token or "tier"
+  local realm = build.realm
+  if type(realm) == "string" and realm ~= "" and not token:lower():find(realm:lower(), 1, true) then
+    token = token .. " " .. realm
   end
   local unit = global and "tokens" or token .. " tokens"
   if type(build.shortfall) == "number" and build.shortfall >= 0 then

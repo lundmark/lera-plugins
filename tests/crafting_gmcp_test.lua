@@ -593,9 +593,11 @@ state.apply("Jobs", { pending_builds = {
   { building = "Soul Well", tier = 1, global = 1, need = 400, shortfall = 720 },
   { building = "Logistics Depot", tier = 1, global = 1, need = 400 },
   { building = "Grand Forge", tier = 2, token = "weathered", need = 800, shortfall = 0 },
+  { building = "Foundry", tier = 1, token = "cracked", realm = 42, shortfall = 13 },
 } })
 local funding = table.concat(jobs.lines(106), "\n")
 assert(funding:find("27 cracked Chaos tokens left", 1, true))
+assert(funding:find("13 cracked tokens left", 1, true))
 assert(funding:find("720 tokens left across realms", 1, true))
 assert(funding:find("Base cost: 400 tokens per realm", 1, true))
 assert(funding:find("Funded, waiting to start", 1, true))

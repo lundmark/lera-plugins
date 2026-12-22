@@ -171,7 +171,8 @@ function M.lines(width)
       local suffix = legacy and ""
         or string.format("  T%d  stages 1-%d", bldg_tier, max_tier or 0)
       add(pagelib.header(width, name .. suffix))
-      local skill_id = s.refinery_skills[name]
+      -- Older servers omit unskilled buildings instead of sending an empty ID.
+      local skill_id = s.refinery_skills[name] or ""
       local skill = skill_id and s.skills[skill_id]
       local rank = skill and tonumber(skill.rank)
       draw_activity(lines, width, s.refining and s.refining[name], s.refining_clock)
