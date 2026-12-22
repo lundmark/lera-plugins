@@ -67,6 +67,7 @@ LERA_ROOT=$lera_root "$luajit" tests/input_shortcuts_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/chat_monitor_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/chat_recording_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/push_notify_test.lua
+LERA_ROOT=$lera_root "$luajit" tests/desktop_notify_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/combat_notify_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/xp_monitor_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/damage_tracker_test.lua

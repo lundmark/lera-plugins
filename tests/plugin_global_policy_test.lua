@@ -20,7 +20,7 @@ for _, name in ipairs({
   "rawequal", "rawget", "rawset", "select", "setmetatable",
   "getmetatable", "tonumber", "tostring", "type", "unpack", "xpcall",
   "_VERSION", "table", "string", "math", "coroutine", "plugin", "mud",
-  "ui", "trigger", "alias", "timer", "buffer", "input", "lera",
+  "ui", "trigger", "alias", "timer", "buffer", "input", "lera", "notify",
   "session", "recording", "mip", "gmcp", "mxp", "docs", "store", "map",
   "speedwalk", "ipc", "push", "clipboard",
   -- Additional values installed by create_sandbox_env.

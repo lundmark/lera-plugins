@@ -73,6 +73,7 @@ push = {
 }
 local sink
 plugin = { get = function(name)
+  if name == "desktop_notify" then return nil end -- optional mirror not installed
   check("only resolves push_notify", name == "push_notify")
   return sink
 end }
