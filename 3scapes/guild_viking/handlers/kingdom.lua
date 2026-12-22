@@ -770,27 +770,39 @@ end
 -- Guild.War sends large rosters across several updates. Each companies
 -- list starts with its own header, even when the outer turn is unchanged.
 -- Keep partial rows private until every slot of this snapshot has arrived.
+local function integer(n)
+  return type(n) == "number" and n >= 0 and n % 1 == 0
+end
+
 local function battle_rows(b, prev, rec)
   local chunk = rec.companies
   local run = prev and prev._roster
-  if chunk == nil and run and run.turn == b.turn and b.phase == "battle" then
+  if run and run.turn == b.turn and b.phase == "battle" then
     b._roster, b.units_pending = run, not run.complete
-    return nil
+    -- The empty units placeholder may arrive separately from its companies.
+    if chunk == nil and type(rec.units) == "table" and #rec.units == 0 then return nil end
   end
-  if type(chunk) ~= "table" or #chunk == 0 then
-    if run and rec.units == nil then b.units = {} end
-    return rec.units
+  if chunk == nil or (type(chunk) == "table" and #chunk == 0) then
+    if chunk or type(rec.units) == "table" then
+      b._roster, b.units_pending = nil, nil
+      return type(rec.units) == "table" and rec.units or {}
+    end
+    return nil
   end
 
-  local h = chunk[1]
-  if type(h) ~= "table" or type(h.turn) ~= "number" or type(h.stamp) ~= "number"
-      or type(h.offset) ~= "number" or type(h.total) ~= "number"
-      or h.offset < 0 or h.total < 1 or h.total > 128
+  local h = type(chunk) == "table" and chunk[1]
+  if type(h) ~= "table" or not integer(h.turn) or not integer(h.stamp)
+      or not integer(h.offset) or not integer(h.total) or h.total > 128
       or h.offset + #chunk - 1 > h.total then
-    b.units, b.units_pending = {}, true
     return nil
   end
-  b.phase, b.turn = "battle", h.turn
+  -- The outer fields may arrive later than companies due to the page budget.
+  -- An explicit phase or turn wins, and late chunks must not rewind the board.
+  if (rec.phase ~= nil and b.phase ~= "battle") or (rec.turn ~= nil and h.turn ~= b.turn)
+      or (rec.turn == nil and b.phase == "battle" and h.turn < b.turn)
+      or (run and h.turn == run.turn and h.stamp < run.stamp) then return nil end
+  if rec.phase == nil then b.phase = "battle" end
+  if rec.turn == nil then b.turn = h.turn end
   if not run or run.turn ~= h.turn or run.stamp ~= h.stamp or run.total ~= h.total then
     run = { turn = h.turn, stamp = h.stamp, total = h.total, rows = {}, count = 0 }
   end
@@ -798,15 +810,18 @@ local function battle_rows(b, prev, rec)
   if run.complete then return nil end
   for i = 2, #chunk do
     local slot, row = h.offset + i - 1, chunk[i]
-    if type(row) == "table" and not run.rows[slot] then
-      run.rows[slot] = row
+    -- Count the wire slot once, even for an invalid row. The decoder skips
+    -- false placeholders without breaking ipairs before the remaining rows.
+    if run.rows[slot] == nil then
+      run.rows[slot] = type(row) == "table" and row or false
       run.count = run.count + 1
     end
   end
   if run.count < run.total then
-    b.units, b.units_pending = {}, true
+    b.units_pending = true
     return nil
   end
+  b.units_pending = false
   run.complete = true
   local rows = run.rows
   run.rows = nil
