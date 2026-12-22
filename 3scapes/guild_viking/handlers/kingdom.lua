@@ -639,8 +639,9 @@ local function write_campaign(parts)
     -- only when the frame actually carries its key.
     rows    = (prev_wm and prev_wm.rows)    or {},
     units   = (prev_wm and prev_wm.units)   or {},
-    -- The server sends an explicit empty campaign_queue when paths drain.
-    -- An omitted key in a delta leaves existing waypoints unchanged.
+    -- campaign.h initializes queue to an empty array, and gmcp.h's
+    -- _v_add_campaign_keys always includes it. A nonempty -> empty change
+    -- is a delta. Omission means unchanged, even while a unit is holding.
     queues = (parts.campaign_queue == nil and prev_wm
       and prev_wm.town == tostring(rec.town or "")
       and (prev_wm.turn or 0) <= (tonumber(rec.turn) or 0) and prev_wm.queues) or {},

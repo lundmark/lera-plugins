@@ -367,6 +367,9 @@ seed_wmap({
 })
 check("upkeep line", find_stripped(war_campaign.lines(WIDTH),
   "Upkeep/tile: 10 food  5 mead  2 tools  1 iron  50d"))
+S.war_map.hold_round = 0
+check("round upkeep survives a zero hold flag",
+  find_stripped(war_campaign.lines(WIDTH), "Upkeep/round: 10 food"))
 check("spoils line", find_stripped(war_campaign.lines(WIDTH),
   "Spoils if you win: 200 daler, 15 renown  (2 deeds)"))
 

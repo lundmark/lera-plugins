@@ -497,6 +497,9 @@ S.war_map.march_eta = 0
 local camp_holding = joined(war_page.lines(WIDTH))
 check("war: campaign map hint is 'Holding' with no pending battle and no march ETA",
       camp_holding:find("Holding -- 'vcampaign move", 1, true) ~= nil, camp_holding)
+S.war_map.hold_round = 0
+check("war: zero hold flag still uses round upkeep",
+      strip_ansi(joined(war_page.lines(WIDTH))):find("Upkeep/round:", 1, true) ~= nil)
 S.war_map.hold_round = 1
 S.war_map.march_at = os.time() + 65
 S.war_map.units = {

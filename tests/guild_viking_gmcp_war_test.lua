@@ -284,6 +284,8 @@ check("a unit delta preserves both the hold and ally route", S.war_map.hold_roun
 info({ campaign_queue = {} })
 check("an explicit empty route clears the queue", not S.war_map.queues.F)
 info({ campaign = { active = 1, dim = 16, turn = 116, town = "Raudrgard", hold_round = 0 } })
+check("a later campaign delta keeps zero and does not resurrect the drained path",
+      S.war_map.hold_round == 0 and not S.war_map.queues.F)
 check("still-marching support explains a stationary host", clock.hint(S.war_map, now)
       == "Holding -- support marching")
 
