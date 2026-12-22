@@ -76,4 +76,37 @@ press("cmd 500")
 m.on_unload()
 line = "cmd"
 press("cmd")
+add("look at sword")
+add("look at sword")
+add("look at dagger")
+line = "loo"
+press("look at sword")
+press("look at dagger")
+press("loo")
+add("inventory")
+add("look at dagger")
+add("inventory")
+line = ""
+press("")
+add("look at dagger")
+for i = 1, 5 do add("look at sword") end
+add("inventory")
+press("look at dagger")
+press("")
+line = "loo"
+press("look at dagger")
+press("look at sword")
+press("loo")
+add(" password")
+line = ""
+press("")
+for i = 1, 500 do add("wait") end
+add("inventory")
+press("")
+add("look at spear")
+line = "loo"
+press("look at spear")
+m.on_connect()
+line = "loo"
+press("loo")
 print("autocomplete: " .. checks .. " passed")
