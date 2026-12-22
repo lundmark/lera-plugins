@@ -21,6 +21,11 @@ official license text differ, the official license text controls.
 [`generic/input_shortcuts.lua`](generic/input_shortcuts.md) adds optional
 command stacking and counted walks, with per-profile settings. Both start off.
 
+## Command completion
+
+[Autocomplete](generic/autocomplete.md) cycles through matching commands from
+the current session. Bind it in your profile to fill the input without sending.
+
 ## Session buttons
 
 [`generic/session_buttons.lua`](generic/session_buttons.md) draws rounded

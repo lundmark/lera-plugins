@@ -1,0 +1,79 @@
+local line, pos, selected, hidden, menu_open, connected = "", nil, false, false, false, true
+package.loaded.menu = { is_open = function() return menu_open end }
+mud = {
+  connected = function() return connected end,
+  server_echo = function() return hidden end,
+}
+input = {
+  text = function() return line end,
+  cursor = function() return pos or select(2, line:gsub("[^\128-\191]", "")) + 1 end,
+  line_count = function() return line:find("\n") and 2 or 1 end,
+  selection = function() if selected then return 1, 2 end end,
+  set_text = function(value) line = value end,
+}
+local function load() return dofile("generic/autocomplete.lua") end
+local m, other = load(), load()
+local checks = 0
+local function press(want, plugin)
+  local changed = line ~= want
+  assert((plugin or m).complete() == changed)
+  assert(line == want, "unexpected text: " .. line)
+  checks = checks + 1
+end
+local add = m.on_user_input
+add("buy dagger")
+add("buy sword")
+add("buy dagger")
+add("buy")
+line = "buy"
+press("buy", other)
+press("buy dagger")
+press("buy sword")
+press("buy")
+press("buy dagger")
+line = "buy s"
+press("buy sword")
+line = "b.y"
+press("b.y")
+line = ""
+press("")
+line = "buy"
+pos = 2
+press("buy")
+pos, selected = nil, true
+press("buy")
+selected, menu_open = false, true
+press("buy")
+menu_open, hidden = false, true
+add("secret")
+press("buy")
+hidden = false
+add("/login secret")
+add("password secret")
+add(" hidden")
+add("long\nline")
+add("control\r")
+for _, prefix in ipairs({"sec", "/lo", "pas", " h", "lon", "con", "buy\nx"}) do
+  line = prefix
+  press(prefix)
+end
+add("säg hej")
+line = "sä"
+press("säg hej")
+m.on_disconnect()
+line = "buy"
+press("buy")
+connected = false
+add("buy potion")
+connected = true
+press("buy")
+add("oldest")
+for i = 1, 500 do add("cmd " .. i) end
+line = "old"
+press("old")
+line = "cmd"
+press("cmd 500")
+m.on_unload()
+line = "cmd"
+press("cmd")
+print("autocomplete: " .. checks .. " passed")
