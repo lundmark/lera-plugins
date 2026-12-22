@@ -1,12 +1,17 @@
--- Optional desktop mirror for accepted push_notify messages. No raw text
--- triggers or credentials. Only the profile can register the helper.
+-- Optional native desktop mirror for accepted push_notify messages. No raw
+-- text triggers or credentials; Lera owns the non-blocking delivery worker.
 local M = { name = "desktop_notify", version = "1.0", priority = 51 }
 M.window_launcher = { label = "Desktop alerts", compact_label = "Alerts", order = 70 }
 
 local command = require("command")
-local prefs, queue, running, tick, command_id
+local prefs, command_id
 local window, hits, opened, page = {}, {}, false, 1
 local status = "Ready"
+local last_error
+
+local function clean(text)
+  return (tostring(text or ""):gsub("\27%[[0-9;?]*[ -/]*[@-~]", ""):gsub("%c", " "))
+end
 
 local function blocked()
   local dead = plugin.get("deadmans")
@@ -18,110 +23,95 @@ local function audible(channel)
     and (channel == "test" or prefs.sounds[channel] == true)
 end
 
-local modified = false
 local function save()
-  if not modified then return end
   store.set(prefs)
   store.save()
-  modified = false
 end
 
-local function clean(text)
-  return (text:gsub("\27%[[0-9;?]*[ -/]*[@-~]", ""):gsub("%c", " "))
-end
-
--- Session identifiers can be absolute paths. Only show the profile name,
--- and capture it before any queued delivery or foreground session switch.
-local function source_name()
-  local path = session and session.name and session.name() or ""
-  return clean(path:gsub("\\", "/"):match("([^/]+)/?$") or "")
-end
-
--- Remove the whole expired prefix before checking capacity or dispatching.
-local function expire(now)
-  while queue[1] and queue[1].expires <= now do
-    table.remove(queue, 1)
-    status = "Alert expired while busy"
+local function native_ready()
+  if type(notify) ~= "table" or type(notify.send) ~= "function"
+      or type(notify.available) ~= "function" or type(notify.enabled) ~= "function" then
+    return false, "Native notifications require a newer Lera build"
   end
-end
-
-local function silence_pending(channel)
-  for _, item in ipairs(queue) do
-    if not channel or item.channel == channel then item.sound = false end
-  end
-end
-
-function M.notify(channel, message)
-  if not prefs.enabled then return false end
-  local now = lera.time()
-  expire(now)
-  if #queue >= 16 then return false end
-  -- Never replay a sound after the player returns or unmutes.
-  queue[#queue + 1] = { channel = channel, text = clean(message), source = source_name(),
-    sound = audible(channel), expires = now + 15 }
+  local checked, available = pcall(notify.available)
+  if not checked then return false, "Could not check native notifications" end
+  if not available then return false, "Desktop notifications unavailable" end
+  local read, enabled = pcall(notify.enabled)
+  if not read then return false, "Could not read native notification settings" end
+  if not enabled then return false, "Desktop notifications disabled in Lera" end
   return true
 end
 
--- Run from our own timer so the helper belongs to this plugin even when
--- the original alert came from another plugin's callback.
-local function pump()
-  save()
-  if not queue[1] then return end
-  expire(lera.time())
-  if not queue[1] then
+-- Session identifiers can be absolute paths. Only show the profile name and
+-- capture it at submission time, before any foreground session switch.
+local function source_name()
+  local path = session and session.name and session.name() or ""
+  local source = clean(path:gsub("\\", "/"):match("([^/]+)/?$") or "")
+  return source:find("%S") and source or ""
+end
+
+local function title_for(channel)
+  local label = clean(channel):upper()
+  if not label:find("%S") then label = "ALERT" end
+  local source = source_name()
+  local title = source ~= "" and (source .. " · " .. label) or label
+  title = clean(title)
+  return title:find("%S") and title or "ALERT"
+end
+
+local function failed(reason, quiet)
+  if not quiet and reason ~= last_error then print("[desktop] " .. reason) end
+  last_error = reason
+  if opened then ui.dirty() end
+  return false, reason
+end
+
+function M.notify(channel, message, quiet)
+  if not prefs.enabled then
     if opened then ui.dirty() end
-    return
+    return false, "Desktop alerts disabled"
   end
-  -- Deadman may clear before an earlier helper finishes.
-  if blocked() then silence_pending() end
-  if running then return end
-  local item = queue[1]
-  if not tool or not tool.run then
-    queue = {}
-    status = "Lera tool support required"
-    return
+  local ready, reason = native_ready()
+  if not ready then return failed(reason, quiet) end
+
+  local ok, accepted, err = pcall(notify.send, title_for(channel), clean(message), {
+    sound = audible(channel),
+  })
+  if not ok then
+    status = "Desktop notification failed: " .. clean(accepted)
+    return failed(status, quiet)
   end
-  local play = item.sound and audible(item.channel)
-  running, status = true, "Sending"
-  local title = clean(item.channel):upper()
-  if item.source ~= "" then title = item.source .. " · " .. title end
-  local id, err = tool.run("desktop_notify", {
-    title, item.text, play and "sound" or "silent"
-  }, { on_complete = function(result)
-    running = false
-    status = result.ok and "Sent" or "Helper failed"
-    if not result.ok then print("[desktop] " .. status .. " (" .. result.status .. ")") end
-    if opened then ui.dirty() end
-  end })
-  if not id then
-    running = false
-    if err == "a tool is still running" then return end
-    status = "Helper unavailable"
-    print("[desktop] " .. tostring(err))
+  if not accepted then
+    status = "Desktop notification failed: " .. clean(err or "unknown error")
+    return failed(status, quiet)
   end
-  table.remove(queue, 1)
+  status = "Queued"
+  last_error = nil
+  if opened then ui.dirty() end
+  return true
 end
 
 local function change(action, channel)
   if action == "off" or action == "on" then
     prefs.enabled = action == "on"
-    if not prefs.enabled then queue = {} end
+    status, last_error = "Ready", nil
   elseif action == "mute" or action == "unmute" then
     prefs.muted = action == "mute"
-    if prefs.muted then silence_pending() end
   elseif action == "sound" and channel and channel ~= "" then
     prefs.sounds[channel] = not prefs.sounds[channel]
-    if not prefs.sounds[channel] then silence_pending(channel) end
   elseif action == "test" then
-    if not M.notify("test", "Desktop notifications are working.") then
-      print("[desktop] Alerts disabled or queue full")
+    local ok, reason = M.notify("test", "Desktop notifications are working.", true)
+    if ok then
+      print("[desktop] Test notification queued")
+    else
+      print("[desktop] " .. reason)
     end
     return
   else
     print("[desktop] /desktop [on|off|mute|unmute|sound <channel>|test]")
     return
   end
-  modified = true
+  save()
   ui.dirty()
 end
 
@@ -152,8 +142,9 @@ function window.render(rect)
     function() change(prefs.muted and "unmute" or "mute") end)
   put(26, 0, "[Test]", cyan, function() change("test") end)
   put(34, 0, "[Close]", cyan, M.close)
-  local ready = tool and tool.available and tool.available("desktop_notify")
-  put(0, 1, not ready and "Register desktop_notify in the profile"
+  local ready, native_status = native_ready()
+  put(0, 1, not ready and native_status
+    or not prefs.enabled and "Desktop alerts disabled"
     or blocked() and "Deadman active - sounds paused"
     or prefs.muted and "All desktop sounds muted" or status, dim)
   put(0, 2, "Sound    Enabled push channels", dim)
@@ -203,9 +194,9 @@ function M.on_load()
   store.load()
   prefs = store.get() or {}
   prefs.enabled = prefs.enabled ~= false
-  prefs.sounds = prefs.sounds or {}
-  queue, running = {}, false
-  tick = timer.every(300, pump)
+  prefs.muted = prefs.muted == true
+  prefs.sounds = type(prefs.sounds) == "table" and prefs.sounds or {}
+  status, last_error = "Ready", nil
   command_id = command.register({
     name = "/desktop", accepts_args = true,
     usage = "/desktop [on|off|mute|unmute|sound <channel>|test]",
@@ -220,7 +211,6 @@ end
 function M.on_unload()
   save()
   M.close()
-  if tick then timer.cancel(tick) end
   if command_id then command.unregister(command_id) end
 end
 
