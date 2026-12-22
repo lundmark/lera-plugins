@@ -44,6 +44,7 @@ function M.new(opts)
     _calls = {
       import_legacy = 0, rooms_in_box = 0, neighbourhood = 0,
       get_room = 0, upsert_room = 0, update_room = 0, set_position = 0,
+      clear_position = 0, z_levels = 0,
       exits = 0, add_exit = 0, remove_exit = 0, delete_room = 0,
       room_at = 0, place = 0, link = 0, unlink = 0, view = 0,
       path = 0, batch = 0, flush = 0, last_error = 0,
@@ -62,7 +63,18 @@ function M.new(opts)
     waypoints = {},
     meta = {},
     legacy = opts.legacy,
+    pending_writes = opts.pending_writes or 0,
+    commit_count = opts.commit_count or 0,
+    dirty = opts.dirty or false,
+    writer_healthy = opts.writer_healthy ~= false,
+    batch_depth = 0,
   }
+
+  local function mark_write()
+    if state.batch_depth > 0 then return end
+    state.pending_writes = state.pending_writes + 1
+    state.dirty = true
+  end
 
   local function ensure_area(name)
     if name == nil then return nil end
@@ -187,6 +199,7 @@ function M.new(opts)
     state.rooms[id] = room
     state.exits[id] = {}
     if room.ext_id then state.by_ext[room.ext_id] = id end
+    mark_write()
     return id
   end
 
@@ -198,6 +211,7 @@ function M.new(opts)
     local id = state.by_ext[fields.ext_id]
     if id then
       apply_room_fields(state.rooms[id], fields, false)
+      mark_write()
       return id, false
     end
     id = assert(api.add_room(fields))
@@ -214,6 +228,7 @@ function M.new(opts)
       if old_ext then state.by_ext[old_ext] = nil end
       if room.ext_id then state.by_ext[room.ext_id] = id end
     end
+    mark_write()
     return true
   end
 
@@ -241,6 +256,7 @@ function M.new(opts)
     for name, rid in pairs(state.waypoints) do
       if rid == id then state.waypoints[name] = nil end
     end
+    mark_write()
     return true
   end
 
@@ -249,13 +265,16 @@ function M.new(opts)
     local room = state.rooms[id]
     if not room then return nil, "unknown map room" end
     room.x, room.y, room.z = x, y, z
+    mark_write()
     return true
   end
 
   function api.clear_position(id)
+    api._calls.clear_position = api._calls.clear_position + 1
     local room = state.rooms[id]
     if not room then return nil, "unknown map room" end
     room.x, room.y, room.z = nil, nil, nil
+    mark_write()
     return true
   end
 
@@ -342,6 +361,7 @@ function M.new(opts)
       if not found then return nil, "no free position in radius" end
     end
     room.x, room.y, room.z = px, py, z
+    mark_write()
     return true, { x = px, y = py, z = z,
       shifted = px ~= x or py ~= y,
       collided_with = (px ~= x or py ~= y) and collided[1] or nil }
@@ -379,6 +399,7 @@ function M.new(opts)
       elseif fields[k] ~= nil then e[k] = copy(fields[k]) end
     end
     state.exits[from_id][dir] = e
+    mark_write()
     return e.id
   end
 
@@ -387,6 +408,7 @@ function M.new(opts)
     if not state.rooms[from_id] then return nil, "unknown map room" end
     local removed = state.exits[from_id][dir] ~= nil
     state.exits[from_id][dir] = nil
+    if removed then mark_write() end
     return removed
   end
 
@@ -500,6 +522,7 @@ function M.new(opts)
     local room = state.rooms[id]
     if not room then return nil, "unknown map room" end
     room.weight = weight
+    mark_write()
     return true
   end
 
@@ -513,6 +536,7 @@ function M.new(opts)
     if locked and not present then flags = flags + api.FLAG_LOCKED end
     if not locked and present then flags = flags - api.FLAG_LOCKED end
     room.flags = flags
+    mark_write()
     return true
   end
 
@@ -524,6 +548,7 @@ function M.new(opts)
     local exit = state.exits[from_id][dir]
     if not exit then return nil, "unknown map exit" end
     exit.weight = weight
+    mark_write()
     return true
   end
 
@@ -535,6 +560,7 @@ function M.new(opts)
     local exit = state.exits[from_id][dir]
     if not exit then return nil, "unknown map exit" end
     exit.locked = locked
+    mark_write()
     return true
   end
 
@@ -769,12 +795,39 @@ function M.new(opts)
     local out = {}
     for id = 1, state.next_area - 1 do
       local area = state.areas_by_id[id]
-      local count = 0
+      local count, placed = 0, 0
       for _, room in pairs(state.rooms) do
-        if room.area == area.name then count = count + 1 end
+        if room.area == area.name then
+          count = count + 1
+          if room.x ~= nil and room.y ~= nil and room.z ~= nil then placed = placed + 1 end
+        end
       end
-      out[#out + 1] = { id = area.id, name = area.name, rooms = count }
+      out[#out + 1] = { id = area.id, name = area.name, rooms = count, placed = placed }
     end
+    return out
+  end
+
+  function api.z_levels(area)
+    api._calls.z_levels = api._calls.z_levels + 1
+    local name = area_name(area)
+    if not name or not area_exists(name) then return nil, "unknown map area" end
+    local levels = {}
+    for _, room in pairs(state.rooms) do
+      if room.area == name and room.x ~= nil and room.y ~= nil and room.z ~= nil then
+        local level = levels[room.z]
+        if not level then
+          level = { z = room.z, rooms = 0, x1 = room.x, y1 = room.y,
+            x2 = room.x, y2 = room.y }
+          levels[room.z] = level
+        end
+        level.rooms = level.rooms + 1
+        level.x1, level.y1 = math.min(level.x1, room.x), math.min(level.y1, room.y)
+        level.x2, level.y2 = math.max(level.x2, room.x), math.max(level.y2, room.y)
+      end
+    end
+    local out = {}
+    for _, level in pairs(levels) do out[#out + 1] = level end
+    table.sort(out, function(a, b) return a.z < b.z end)
     return out
   end
 
@@ -789,22 +842,26 @@ function M.new(opts)
   function api.set_waypoint(name, id)
     if not state.rooms[id] then return nil, "unknown map room" end
     state.waypoints[name] = id
+    mark_write()
     return true
   end
   function api.get_waypoint(name) return state.waypoints[name] end
   function api.list_waypoints() return copy(state.waypoints) end
-  function api.delete_waypoint(name) state.waypoints[name] = nil; return true end
+  function api.delete_waypoint(name) state.waypoints[name] = nil; mark_write(); return true end
   function api.meta_get(key) return state.meta[key] end
-  function api.meta_set(key, value) state.meta[key] = value; return true end
+  function api.meta_set(key, value) state.meta[key] = value; mark_write(); return true end
 
   function api.batch(fn)
     api._calls.batch = api._calls.batch + 1
     local before = copy(state)
+    state.batch_depth = state.batch_depth + 1
     local result = { pcall(fn) }
     if not result[1] then
       state = before
       error(result[2], 0)
     end
+    state.batch_depth = state.batch_depth - 1
+    mark_write()
     return unpack(result, 2)
   end
 
@@ -818,11 +875,20 @@ function M.new(opts)
   function api.flush()
     api._calls.flush = api._calls.flush + 1
     if writer_error then return nil, writer_error end
+    if state.dirty then state.commit_count = state.commit_count + 1 end
+    state.pending_writes, state.dirty = 0, false
     return true
   end
 
   function api._set_last_error(value)
     writer_error = value
+    state.writer_healthy = value == nil
+  end
+
+  function api._set_writer_stats(values)
+    for _, key in ipairs({"pending_writes", "commit_count", "dirty", "writer_healthy"}) do
+      if values[key] ~= nil then state[key] = values[key] end
+    end
   end
 
   local function legacy_layers(data)
@@ -931,7 +997,9 @@ function M.new(opts)
     local area_count = 0
     for _ in pairs(areas) do area_count = area_count + 1 end
     return { rooms = rooms, exits = exits, areas = area_count, schema_version = 1,
-      load_ms = 0, graph_bytes = 1, path = ":memory:" }
+      load_ms = 0, graph_bytes = 1, path = ":memory:",
+      pending_writes = state.pending_writes, commit_count = state.commit_count,
+      dirty = state.dirty, writer_healthy = state.writer_healthy }
   end
 
   return api

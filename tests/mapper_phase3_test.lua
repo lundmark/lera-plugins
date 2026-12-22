@@ -54,14 +54,61 @@ check("fake view returns Phase 3 viewport payload",
   model_view.area == "Model" and model_view.z == 0
     and model_view.bounds.x1 == -1 and model_view.bounds.x2 == 1
     and type(model_view.rooms) == "table" and type(model_view.exits) == "table")
+local model_areas = model.areas()
+local model_levels = assert(model.z_levels("Model"))
+check("fake areas includes exact placed count",
+  model_areas[1].rooms == 3 and model_areas[1].placed == 3)
+check("fake z_levels returns sorted exact bounds", #model_levels == 1
+  and model_levels[1].z == 0 and model_levels[1].rooms == 3
+  and model_levels[1].x1 == -1 and model_levels[1].y1 == 0
+  and model_levels[1].x2 == 0 and model_levels[1].y2 == 0)
+local model_stats = model.stats()
+check("fake writer telemetry becomes dirty after writes",
+  model_stats.pending_writes > 0 and model_stats.dirty == true
+    and model_stats.commit_count == 0 and model_stats.writer_healthy == true)
+assert(model.flush())
+model_stats = model.stats()
+check("fake flush clears telemetry and increments commits",
+  model_stats.pending_writes == 0 and model_stats.dirty == false
+    and model_stats.commit_count == 1)
 
 local clock = 1000
 lera = { time = function() clock = clock + 1; return clock end }
 local saved
+local store_save_count = 0
 store = {
   load = function() end, get = function() return saved end,
-  set = function(value) saved = value end, save = function() end,
+  set = function(value) saved = value end,
+  save = function() store_save_count = store_save_count + 1 end,
 }
+local timer_callbacks = {}
+local timer_after_calls, timer_cancel_calls, next_timer_id = 0, 0, 0
+timer = {
+  after = function(delay, callback)
+    next_timer_id = next_timer_id + 1
+    timer_after_calls = timer_after_calls + 1
+    timer_callbacks[next_timer_id] = { delay = delay, callback = callback }
+    return next_timer_id
+  end,
+  cancel = function(id)
+    timer_cancel_calls = timer_cancel_calls + 1
+    timer_callbacks[id] = nil
+    return true
+  end,
+}
+local function pending_timer_count()
+  local count = 0
+  for _ in pairs(timer_callbacks) do count = count + 1 end
+  return count
+end
+local function run_pending_timer()
+  local id, pending
+  for candidate, item in pairs(timer_callbacks) do id, pending = candidate, item end
+  if not pending then return false end
+  timer_callbacks[id] = nil
+  pending.callback()
+  return true
+end
 ui = {
   box = function() end,
   rect = function(x, y, w, h) return { x = x, y = y, w = w, h = h } end,
@@ -186,9 +233,25 @@ change_callbacks, info_callbacks = {}, {}
 package.loaded.mapper = nil
 mapper = require("mapper")
 mapper.on_load()
+local editor_timer_starts, editor_timer_cancels = timer_after_calls, timer_cancel_calls
+check("editor Lua verb aliases are available",
+  type(mapper.dig) == "function" and type(mapper.delete) == "function"
+    and type(mapper.rename) == "function" and type(mapper.set_area) == "function"
+    and type(mapper.set_note) == "function" and type(mapper.set_terrain) == "function"
+    and type(mapper.unplace) == "function")
 enter(100, "Editor", {}, {}, "Town")
 enter(101, "Target", {}, {}, "Town")
 enter(102, "Blocker", {}, {}, "Town")
+check("native room writes never schedule legacy mapper json autosave",
+  timer_after_calls == editor_timer_starts
+    and timer_cancel_calls == editor_timer_cancels
+    and pending_timer_count() == 0)
+local autosaves = store_save_count
+output = {}
+check("native mode never writes legacy mapper json",
+  not run_pending_timer() and store_save_count == autosaves
+    and pending_timer_count() == 0 and not output_has("[mapper] Saved"),
+  table.concat(output, "\n"))
 local stored_move = assert(native.add_room({
   ext_id = "103", name = "Stored move", area = "Town", x = 9, y = 9, z = 0,
   user_data = { mapper = { layer = "default" } },
@@ -199,6 +262,58 @@ local stored_link = assert(native.add_room({
 }))
 assert(mapper.move_room({room_id = 101, x = 2, y = 0, z = 0, force = true}))
 assert(mapper.move_room({room_id = 102, x = 3, y = 0, z = 0, force = true}))
+enter(100, "Editor", {}, {}, "Town")
+
+command("weight 7")
+local weighted_store = native.room_by_ext("100")
+check("map weight updates native and in-memory room state",
+  native.get_room(weighted_store).weight == 7
+    and mapper.get_room(100).weight == 7)
+assert(native.update_room(weighted_store, {
+  terrain = "external terrain",
+  user_data = { mapper = { layer = "default" }, external_writer = "kept" },
+}))
+enter(100, "Editor", {}, {}, "Town")
+check("Room.Info preserves live native weight terrain and user data",
+  native.get_room(weighted_store).weight == 7
+    and native.get_room(weighted_store).terrain == "external terrain"
+    and native.get_room(weighted_store).user_data.external_writer == "kept"
+    and mapper.get_room(100).weight == 7
+    and mapper.get_room(100).terrain == "external terrain"
+    and mapper.get_room(100).user_data.external_writer == "kept")
+
+local floor_room = mapper.get_room(100)
+local floor_x, floor_y = floor_room.x, floor_room.y
+-- A placed legacy snapshot may not carry the native z even though its layer
+-- identifies the floor. Undo must derive z rather than treating it as unplaced.
+floor_room._store_z = nil
+assert(mapper.move_room({x = floor_x, y = floor_y, z = 3, force = true}))
+local floor_stored = native.get_room(weighted_store)
+check("floor-changing move persists its native mapper layer",
+  floor_stored.z == 3 and floor_stored.user_data.mapper.layer == "z_3")
+assert(mapper.undo())
+floor_stored = native.get_room(weighted_store)
+check("floor-changing move undo restores native z and mapper layer",
+  floor_stored.x == floor_x and floor_stored.y == floor_y
+    and floor_stored.z == 0
+    and floor_stored.user_data.mapper.layer == "default",
+  tostring(floor_stored.z) .. "/"
+    .. tostring(floor_stored.user_data.mapper.layer))
+assert(mapper.redo())
+floor_stored = native.get_room(weighted_store)
+check("floor-changing move redo restores native z and mapper layer",
+  floor_stored.z == 3 and floor_stored.user_data.mapper.layer == "z_3")
+assert(mapper.undo())
+mapper.on_unload()
+change_callbacks, info_callbacks = {}, {}
+package.loaded.mapper = nil
+mapper = require("mapper")
+mapper.on_load()
+floor_stored = native.get_room(weighted_store)
+check("undone floor and mapper layer survive mapper reload",
+  floor_stored.z == 0 and floor_stored.user_data.mapper.layer == "default"
+    and mapper.get_room(100)._store_z == 0
+    and mapper.get_room(100).layer == "default")
 enter(100, "Editor", {}, {}, "Town")
 
 local ok, info = mapper.move_room({x = 1, y = 2, z = 1})
@@ -368,6 +483,186 @@ command("undo")
 check("map undo reverts a map unlink command",
   native.get_room(sid100).exits.e.to == sid101
     and native.get_room(sid101).exits.w.to == sid100)
+
+command("redo")
+check("map redo reapplies a map unlink command",
+  native.get_room(sid100).exits.e == nil and native.get_room(sid101).exits.w == nil)
+command("undo")
+
+assert(mapper.rename_room(100, "Edited room"))
+assert(mapper.set_room_area("New Town", 100))
+enter(100, "Editor", {}, {}, "Town")
+check("rename and area overrides survive the next Room.Info",
+  mapper.get_room(100).name == "Edited room"
+    and mapper.get_room(100).area == "New Town"
+    and native.get_room(sid100).name == "Edited room"
+    and native.get_room(sid100).area == "New Town")
+assert(mapper.undo())
+check("area undo restores server area but keeps the name override",
+  native.get_room(sid100).area == "Town"
+    and native.get_room(sid100).name == "Edited room")
+assert(mapper.undo())
+check("rename undo restores server name and clears both overrides",
+  native.get_room(sid100).name == "Editor"
+    and native.get_room(sid100).area == "Town"
+    and native.get_room(sid100).user_data.mapper.name_override == nil
+    and native.get_room(sid100).user_data.mapper.area_override == nil)
+assert(mapper.redo())
+assert(mapper.redo())
+check("rename and area redo reapply both overrides",
+  native.get_room(sid100).name == "Edited room"
+    and native.get_room(sid100).area == "New Town")
+assert(mapper.set_room_note("Remember this", 100))
+assert(mapper.undo())
+check("note undo restores the previous note",
+  native.get_room(sid100).user_data.note == nil)
+assert(mapper.redo())
+check("note redo reapplies the edited note",
+  native.get_room(sid100).user_data.note == "Remember this")
+assert(mapper.set_room_terrain("forest", 100))
+check("area note and terrain APIs persist native fields",
+  native.get_room(sid100).area == "New Town"
+    and native.get_room(sid100).user_data.note == "Remember this"
+    and native.get_room(sid100).terrain == "forest")
+assert(mapper.undo())
+assert(mapper.redo())
+check("terrain supports undo and redo", native.get_room(sid100).terrain == "forest")
+command("note --clear")
+command("terrain --clear")
+check("note and terrain clear commands write NULL semantics cleanly",
+  native.get_room(sid100).user_data.note == nil
+    and native.get_room(sid100).terrain == nil,
+  tostring(native.get_room(sid100).user_data.note) .. "/"
+    .. tostring(native.get_room(sid100).terrain))
+
+local before_unplace = native.get_room(sid100)
+assert(mapper.unplace_room(100))
+check("unplace clears native position", native.get_room(sid100).x == nil
+  and mapper.get_room(100).x == nil and native._calls.clear_position > 0)
+assert(mapper.undo())
+check("unplace undo restores exact position",
+  native.get_room(sid100).x == before_unplace.x
+    and native.get_room(sid100).y == before_unplace.y)
+assert(mapper.redo())
+check("unplace redo clears the position again",
+  native.get_room(sid100).x == nil and mapper.get_room(100).x == nil)
+assert(mapper.undo())
+
+local original_link_rooms = mapper.link_rooms
+mapper.link_rooms = function() error("deliberate link failure") end
+local failed_dig, failed_dig_err = mapper.dig_room("e", "Broken dig")
+mapper.link_rooms = original_link_rooms
+check("dig restores suppress_undo after a raising link",
+  failed_dig == nil and tostring(failed_dig_err):find("deliberate link failure", 1, true))
+assert(mapper.set_room_note("undo remains enabled", 100))
+assert(mapper.undo())
+check("undo remains enabled after a failed dig",
+  native.get_room(sid100).user_data.note == nil)
+
+local dug_ok, dug = mapper.dig_room("n", "Dug room", { command = "go north" })
+check("dig creates, places, and links a native room", dug_ok
+  and mapper.get_room(dug.id) == dug and dug.y == mapper.get_room(100).y - 1
+  and native.get_room(sid100).exits.n.command == "go north")
+local dug_id = dug.id
+assert(mapper.undo())
+check("dig undo deletes the room and incoming link",
+  mapper.get_room(dug_id) == nil and native.room_by_ext(tostring(dug_id)) == nil
+    and native.get_room(sid100).exits.n == nil)
+assert(mapper.redo())
+check("dig redo recreates room and both links",
+  mapper.get_room(dug_id) ~= nil
+    and native.get_room(sid100).exits.n ~= nil
+    and native.get_room(native.room_by_ext(tostring(dug_id))).exits.s ~= nil)
+
+assert(mapper.delete_room(dug_id))
+check("delete removes the room and cleans incoming links",
+  mapper.get_room(dug_id) == nil and native.get_room(sid100).exits.n == nil)
+assert(mapper.undo())
+check("delete undo restores room position and incoming/outgoing links",
+  mapper.get_room(dug_id) ~= nil and native.get_room(sid100).exits.n ~= nil
+    and native.get_room(native.room_by_ext(tostring(dug_id))).exits.s ~= nil)
+assert(mapper.redo())
+check("delete redo removes the restored room", mapper.get_room(dug_id) == nil)
+
+enter(120, "Loose A", {"w"}, {w = 100}, "Town")
+assert(mapper.unplace_room(120))
+enter(100, "Editor", {}, {}, "Town")
+enter(120, "Loose A", {"e"}, {e = 121}, "Town")
+check("unplaced room stays unplaced when revisited",
+  mapper.get_room(120).x == nil and mapper.get_room(120).y == nil
+    and native.get_room(native.room_by_ext("120")).x == nil)
+enter(121, "Loose B", {"w"}, {w = 120}, "Town")
+check("new room reached from an unplaced room is also unplaced",
+  mapper.get_room(121).x == nil and mapper.get_room(121).y == nil
+    and native.get_room(native.room_by_ext("121")).x == nil,
+  tostring(mapper.get_room(121).x) .. "," .. tostring(mapper.get_room(121).y)
+    .. "/" .. tostring(native.get_room(native.room_by_ext("121")).x))
+enter(120, "Loose A", {"e"}, {e = 121}, "Town")
+local saved_speedwalk, saved_roominfo = modules.speedwalk, modules.roominfo
+modules.speedwalk, modules.roominfo = nil, nil
+local rendered_unplaced = pcall(mapper.render,
+  { x = 0, y = 0, w = 20, h = 10 }, { show_border = false })
+modules.speedwalk, modules.roominfo = saved_speedwalk, saved_roominfo
+check("render tolerates an unplaced current room and neighbor", rendered_unplaced)
+command("move e")
+check("map move direction rejects an unplaced room cleanly",
+  output_has("room is unplaced"), table.concat(output, "\n"))
+
+mapper.on_unload()
+change_callbacks, info_callbacks = {}, {}
+package.loaded.mapper = nil
+mapper = require("mapper")
+mapper.on_load()
+check("unplaced rooms remain unplaced after mapper reload",
+  mapper.get_room(120).x == nil and mapper.get_room(120).y == nil
+    and mapper.get_room(120)._store_z == nil
+    and mapper.get_room(121).x == nil and mapper.get_room(121).y == nil,
+  tostring(mapper.get_room(120).x) .. "," .. tostring(mapper.get_room(120).y)
+    .. "," .. tostring(mapper.get_room(120)._store_z) .. "/"
+    .. tostring(mapper.get_room(121).x) .. "," .. tostring(mapper.get_room(121).y))
+enter(100, "Editor", {}, {}, "Town")
+
+command("rename --id 100 Command Room")
+command("area Command Area")
+command("note command note")
+command("terrain road")
+check("rename area note and terrain commands are wired",
+  mapper.get_room(100).name == "Command Room"
+    and mapper.get_room(100).area == "Command Area"
+    and mapper.get_room(100).user_data.note == "command note"
+    and mapper.get_room(100).terrain == "road")
+command("rename 2 Towers")
+check("rename treats a leading number as part of the current room name",
+  mapper.get_room(100).name == "2 Towers")
+command("rename --id 100 Command Room")
+command("status")
+check("status displays editor metadata", output_has("Area: Command Area")
+  and output_has("Terrain: road") and output_has("Note: command note"))
+native._set_writer_stats({ pending_writes = 2, commit_count = 7,
+  dirty = true, writer_healthy = true })
+command("stats")
+check("stats displays native writer telemetry", output_has("Pending writes: 2")
+  and output_has("Dirty: true") and output_has("Writer healthy: true")
+  and output_has("Commit count: 7"))
+local flushes = native._calls.flush
+command("save")
+check("map save flushes native writer and confirms the explicit save",
+  native._calls.flush == flushes + 1 and output_has("[mapper] Saved"))
+local disconnect_flushes = native._calls.flush
+output = {}
+local disconnected = mapper.on_disconnect()
+check("on_disconnect leaves native writer flushing to core",
+  disconnected and native._calls.flush == disconnect_flushes
+    and pending_timer_count() == 0 and not output_has("[mapper] Saved"),
+  table.concat(output, "\n"))
+
+local real_incoming = native.incoming
+native.incoming = function() error("incoming unavailable") end
+local delete_called, delete_ok, delete_err = pcall(mapper.delete_room, 101)
+native.incoming = real_incoming
+check("delete handles a raising native incoming query",
+  delete_called and delete_ok == nil
+    and tostring(delete_err):find("incoming unavailable", 1, true))
 
 enter(110, "King's Road", {}, {}, "Town")
 enter(111, "King's Queen's", {}, {}, "Town")

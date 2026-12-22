@@ -31,6 +31,14 @@ local other_store = assert(native.add_room({
 local portal_store = assert(native.add_room({
   ext_id = "105", name = "Portal end", area = "Town", x = 1, y = 1, z = 0,
 }))
+assert(native.add_room({ext_id = "200", name = "Low", area = "Floors", x = 0, y = 0, z = -1}))
+assert(native.add_room({ext_id = "201", name = "Two A", area = "Floors", x = 0, y = 0, z = 2}))
+assert(native.add_room({ext_id = "202", name = "Two B", area = "Floors", x = 1, y = 0, z = 2}))
+assert(native.add_room({ext_id = "203", name = "Three A", area = "Floors", x = 0, y = 0, z = 3}))
+assert(native.add_room({ext_id = "204", name = "Three B", area = "Floors", x = 1, y = 0, z = 3}))
+assert(native.add_room({ext_id = "210", name = "Zero", area = "ZeroPref", x = 0, y = 0, z = 0}))
+assert(native.add_room({ext_id = "211", name = "High A", area = "ZeroPref", x = 0, y = 0, z = 5}))
+assert(native.add_room({ext_id = "212", name = "High B", area = "ZeroPref", x = 1, y = 0, z = 5}))
 assert(native.link(current_store, "e", east_store, { bidirectional = false }))
 assert(native.add_exit(current_store, "portal", {
   to = portal_store, command = "enter portal",
@@ -213,6 +221,110 @@ viewport = mapview.viewport_state()
 check("mapview recenter command resets viewport state",
   viewport.dx == 0 and viewport.dy == 0 and viewport.floor == 0)
 
+local areas = mapview.areas()
+local areas_by_name = {}
+for _, area in ipairs(areas) do areas_by_name[area.name] = area end
+check("mapview areas exposes placed counts",
+  areas_by_name.Town.placed >= 5 and areas_by_name.Other.placed == 1)
+local levels = mapview.z_levels("Town")
+check("mapview z_levels exposes sorted native floor bounds",
+  #levels == 2 and levels[1].z == 0 and levels[2].z == 1
+    and levels[1].x1 == -1 and levels[1].x2 == 1)
+assert(mapview.set_area("Other"))
+plain = render()
+viewport = mapview.viewport_state()
+check("set_area centers and renders another area",
+  viewport.area == "Other" and viewport.z == 0 and captured[1] == "Other"
+    and plain:find("O", 1, true), plain)
+local real_current_room = mapper.current_room
+mapper.current_room = function() return { id = 106, name = "Partial current" } end
+plain = render()
+check("area browsing renders while current room is unplaced",
+  captured[1] == "Other" and plain:find("O", 1, true), plain)
+mapper.current_room = function() return { id = 999, name = "Not stored" } end
+plain = render()
+check("area browsing renders while current room is absent from store",
+  captured[1] == "Other" and plain:find("O", 1, true), plain)
+mapper.current_room = real_current_room
+assert(mapview.set_area("Floors"))
+check("set_area chooses the busiest floor and lowest z on ties",
+  mapview.viewport_state().z == 2, mapview.viewport_state().z)
+assert(mapview.set_area("ZeroPref"))
+check("set_area prefers z zero even when another floor is busier",
+  mapview.viewport_state().z == 0, mapview.viewport_state().z)
+assert(mapview.set_area("Other"))
+assert(mapview.set_floor(0))
+assert(mapview.change_floor(1))
+render()
+check("area browsing changes absolute z levels", captured[1] == "Other" and captured[2] == 1)
+assert(mapview.recenter())
+render()
+check("recenter returns to player area and floor",
+  captured[1] == "Town" and captured[2] == 0)
+local real_z_levels = native.z_levels
+native.z_levels = nil
+levels = mapview.z_levels("Town")
+check("z-level browsing falls back without map.z_levels",
+  #levels == 2 and levels[1].z == 0 and levels[2].z == 1)
+native.z_levels = real_z_levels
+local real_areas, real_area_rooms, real_get_room = native.areas,
+  native.area_rooms, native.get_room
+native.areas = function() return {{ id = 1, name = "Town", rooms = 1 }} end
+native.area_rooms = function() error("area rooms unavailable") end
+local areas_called, guarded_areas = pcall(mapview.areas)
+check("areas tolerates a raising area_rooms fallback",
+  areas_called and guarded_areas[1].placed == 0)
+native.area_rooms = function() return {current_store} end
+native.get_room = function() error("room lookup unavailable") end
+areas_called, guarded_areas = pcall(mapview.areas)
+check("areas tolerates a raising get_room fallback",
+  areas_called and guarded_areas[1].placed == 0)
+native.areas, native.area_rooms, native.get_room = real_areas, real_area_rooms, real_get_room
+command_spec.handler("areas")
+command_spec.handler("area Other")
+command_spec.handler("floors")
+command_spec.handler("floor here")
+check("mapview area and floor commands select a browsed area",
+  mapview.viewport_state().area == "Other")
+command_spec.handler("recenter")
+render()
+
+local lookup_messages, saved_lookup_print = {}, print
+mapper.current_room = function() return { id = 106, name = "Partial current" } end
+print = function(message) lookup_messages[#lookup_messages + 1] = tostring(message) end
+local unplaced_floor_ok = pcall(command_spec.handler, "floor here")
+print = saved_lookup_print
+mapper.current_room = real_current_room
+check("floor here reports an unplaced current room clearly",
+  unplaced_floor_ok and table.concat(lookup_messages, "\n")
+    :find("current room is unplaced", 1, true) ~= nil,
+  table.concat(lookup_messages, "\n"))
+
+local function guarded_current_lookup(field)
+  local original, messages = native[field], {}
+  native[field] = function() error(field .. " unavailable") end
+  print = function(message) messages[#messages + 1] = tostring(message) end
+  mapview.recenter()
+  local floor_here_ok = pcall(command_spec.handler, "floor here")
+  mapview.recenter()
+  local status_ok = pcall(command_spec.handler, "status")
+  mapview.recenter()
+  local set_floor_ok = pcall(mapview.set_floor, 2)
+  print = saved_lookup_print
+  native[field] = original
+  mapview.recenter()
+  return floor_here_ok and status_ok and set_floor_ok, table.concat(messages, "\n")
+end
+
+local guarded_room_by_ext, guarded_room_by_ext_detail =
+  guarded_current_lookup("room_by_ext")
+check("current-floor paths tolerate a raising room_by_ext",
+  guarded_room_by_ext, guarded_room_by_ext_detail)
+local guarded_get_room, guarded_get_room_detail = guarded_current_lookup("get_room")
+check("current-floor paths tolerate a raising get_room",
+  guarded_get_room, guarded_get_room_detail)
+render()
+
 -- Re-render after recenter. With an 11x11 pane and one info row, the current
 -- room is at (4,4), east at (6,4), and the unreachable north-west room at (2,2).
 render()
@@ -233,15 +345,51 @@ check("left-clicking a reachable room starts mapper speedwalk",
     and walk_attempts[#walk_attempts].opts.avoid_locked == true)
 local attempt_count, walk_count = #walk_attempts, #walks
 down, up = click(4, 4)
-check("clicking the current room is a safe no-op",
-  down == false and up == false and #walk_attempts == attempt_count)
+check("clicking the current room reports already there without walking",
+  down == true and up == true and #walk_attempts == attempt_count)
+local pointer_messages, saved_print = {}, print
+print = function(message) pointer_messages[#pointer_messages + 1] = tostring(message) end
 down, up = click(0, 0)
+local info_down, info_up = click(0, 10)
+print = saved_print
 check("clicking an empty cell is a safe no-op",
-  down == false and up == false and #walk_attempts == attempt_count)
+  down == false and up == false and info_down == false and info_up == false
+    and #pointer_messages == 0 and #walk_attempts == attempt_count)
 down, up = click(2, 2)
 check("clicking an unreachable room does not start a walk",
   down == true and up == true and #walk_attempts == attempt_count + 1
     and #walks == walk_count)
+attempt_count = #walk_attempts
+
+assert(mapview.set_area("Other"))
+assert(mapview.pan(1, 0))
+render()
+local browsed_x, browsed_y
+for _, line in ipairs(drawn) do
+  local text = strip(line.s)
+  local col = text:find("O", 1, true)
+  if col then browsed_x, browsed_y = line.r.x + col - 1, line.r.y; break end
+end
+down, up = click(browsed_x, browsed_y)
+check("click-to-walk uses rendered cells while panned in another area",
+  down == true and up == true and #walk_attempts == attempt_count + 1
+    and walk_attempts[#walk_attempts].room_id == 104)
+attempt_count = #walk_attempts
+assert(mapview.recenter())
+assert(mapview.set_floor(1))
+render()
+local floor_x, floor_y
+for _, line in ipairs(drawn) do
+  local text = strip(line.s)
+  local col = text:find("O", 1, true)
+  if col then floor_x, floor_y = line.r.x + col - 1, line.r.y; break end
+end
+down, up = click(floor_x, floor_y)
+check("click-to-walk uses rendered cells on another floor",
+  down == true and up == true and #walk_attempts == attempt_count + 1
+    and walk_attempts[#walk_attempts].room_id == 103)
+assert(mapview.recenter())
+render()
 attempt_count = #walk_attempts
 down, up = click(6, 4, "right")
 check("non-left clicks are safe no-ops",
