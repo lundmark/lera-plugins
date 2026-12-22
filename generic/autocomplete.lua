@@ -1,13 +1,17 @@
 -- Prefix completion for commands typed in this session. The profile owns the key.
-local M = { name = "autocomplete", version = "1.1" }
+local M = { name = "autocomplete", version = "1.2" }
 local menu = require("menu")
+local command = require("command")
+local command_id
+local enabled = true
 local limit = 500
 local commands, recent = {}, {}
 local cycle, previous
 local serial = 0
 local sensitive = {
   password = true, passwd = true, pass = true, login = true,
-  connect = true, autologin = true, token = true, auth = true,
+  connect = true, autologin = true, token = true, auth = true, pushn = true,
+  changepassword = true, chpass = true, passphrase = true, autocomplete = true,
 }
 
 local function reset()
@@ -17,15 +21,49 @@ end
 
 M.on_disconnect = reset
 M.on_connect = reset
-M.on_unload = reset
+
+local function configure(args)
+  local action = (args or ""):match("^%s*(.-)%s*$"):lower()
+  if action == "off" or action == "clear" then
+    reset()
+    if action == "off" then enabled = false end
+  elseif action == "on" then
+    enabled = true
+  elseif action ~= "" and action ~= "status" then
+    print("Usage: /autocomplete [status|clear|off|on]")
+    return
+  end
+  print(string.format("[autocomplete] %s | %d/%d distinct commands | %d recent submissions",
+    enabled and "on" or "off", #commands, limit, #recent))
+end
+
+function M.on_load()
+  command_id = assert(command.register({
+    name = "/autocomplete", usage = "/autocomplete [status|clear|off|on]", accepts_args = true,
+    summary = "Check, clear or disable session command completion", handler = configure,
+  }))
+end
+
+function M.on_unload()
+  reset()
+  if command_id then command.unregister(command_id); command_id = nil end
+end
+
+-- A stack is observed before splitting, and its separator is configurable.
+-- Reject the whole line if a credential verb follows a potential separator.
+local function private_line(line)
+  if line == "" or #line >= 4096 or line:find("^%s") or line:find("%c") then return true end
+  for word in (";" .. line:lower()):gmatch("%p%s*(%a+)") do
+    if sensitive[word] then return true end
+  end
+  return false
+end
 
 -- Learn before aliases, never from a plugin's mud.send or mud.execute.
 -- Store only numeric IDs in the rolling frequency and transition window.
 function M.on_user_input(line)
   cycle = nil
-  local verb = line:match("^/?([^%s]+)")
-  if not mud.connected() or mud.server_echo() or not verb or sensitive[verb:lower()]
-      or line:find("^%s") or line:find("%c") or #line >= 4096 then
+  if not enabled or not mud.connected() or mud.server_echo() or private_line(line) then
     previous = nil
     return
   end
@@ -74,7 +112,7 @@ local function matches(prefix)
 end
 
 function M.complete()
-  if not mud.connected() or mud.server_echo() or menu.is_open()
+  if not enabled or not mud.connected() or mud.server_echo() or menu.is_open()
       or input.selection() or input.line_count() ~= 1 then
     cycle = nil
     return false

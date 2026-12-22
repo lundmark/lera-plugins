@@ -4,11 +4,16 @@ In your profile's `init.lua`, load
 the plugin and choose a shortcut. Lera keeps key bindings in profile code.
 
 ```lua
-assert(plugin.load("/path/to/lera-plugins/generic/autocomplete.lua"))
-assert(bind.add("alt+left", function()
-  local ac = plugin.get("autocomplete")
-  if ac then ac.complete() end
-end))
+local loaded, err = plugin.load("/path/to/lera-plugins/generic/autocomplete.lua")
+if loaded then
+  local id, reason = bind.add("alt+left", function()
+    local ac = plugin.get("autocomplete")
+    if ac then ac.complete() end
+  end)
+  if not id then print("[autocomplete] " .. tostring(reason)) end
+else
+  print("[autocomplete] " .. tostring(err))
+end
 ```
 
 Try entering `look at sword` and then `look at dagger`. Type `loo` and
@@ -27,8 +32,15 @@ single line with no selection. Completion pauses in menus and
 while the server requests hidden input. Choose a free key your client
 receives. A binding takes over that key even if there is no match.
 
+Use `/autocomplete` to see the status and history counts without printing
+command text. `/autocomplete clear` forgets commands and patterns.
+`/autocomplete off` clears them and stops learning and completion until
+`/autocomplete on` or a plugin reload. These controls are per session.
+
 The plugin remembers up to 500 distinct commands from manual input in this
 connection. It starts empty and clears on disconnect or plugin unload.
 It skips hidden input, leading whitespace, control characters, lines of
-4096 bytes or more and common credential commands. Prefix a private line
-with a space to exclude it from this plugin. Lera's own history is separate.
+4096 bytes or more and common credential commands such as `/pushn set`.
+The filter also checks after punctuation for stacked commands. It cannot
+recognize every custom alias. Prefix a private line with a space to exclude
+it from this plugin. Lera's own history is separate.

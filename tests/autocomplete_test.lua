@@ -1,5 +1,14 @@
 local line, pos, selected, hidden, menu_open, connected = "", nil, false, false, false, true
 package.loaded.menu = { is_open = function() return menu_open end }
+local configure
+package.loaded.command = {
+  register = function(spec)
+    assert(spec.name == "/autocomplete" and spec.accepts_args)
+    configure = spec.handler
+    return 17
+  end,
+  unregister = function(id) assert(id == 17); configure = nil end,
+}
 mud = {
   connected = function() return connected end,
   server_echo = function() return hidden end,
@@ -109,4 +118,28 @@ press("look at spear")
 m.on_connect()
 line = "loo"
 press("loo")
+m.on_load()
+for _, value in ipairs({"/pushn set fake fake", "look;password fake",
+    "who| /AutoLogin set fake fake", "inv; PASS fake", "say hi;/pushn set fake fake",
+    "/autocomplete status", "x" .. string.rep("a", 4095)}) do
+  add(value)
+  line = value:sub(1, 2)
+  press(line)
+end
+add("get token")
+line = "get"
+press("get token")
+configure("clear")
+line = "get"
+press("get")
+configure(" OFF ")
+add("get dagger")
+press("get")
+configure("on")
+press("get")
+add("get sword")
+press("get sword")
+configure("status")
+m.on_unload()
+assert(not configure)
 print("autocomplete: " .. checks .. " passed")
