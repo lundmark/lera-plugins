@@ -614,6 +614,9 @@ local function write_campaign(parts)
   end
 
   local prev_wm = S.war_map
+  -- A server with timed rounds may leave out a zero hold_round. Once one has
+  -- been seen, a missing value means "not holding", not "no timed rounds".
+  if rec.hold_round ~= nil then S.timed_rounds = true end
   local wm = {
     active = true,
     dim = tonumber(rec.dim) or 0,
@@ -625,7 +628,7 @@ local function write_campaign(parts)
     march_eta = (parts.campaign == nil and prev_wm and prev_wm.march_eta)
       or tonumber(rec.march_eta) or 0,
     march_at = tonumber(rec.march_at),
-    hold_round = tonumber(rec.hold_round),
+    hold_round = tonumber(rec.hold_round) or (S.timed_rounds and 0) or nil,
     -- march_at is a server timestamp. When it arrives with march_eta, the two
     -- give the server's clock, so countdowns survive client clock skew.
     clock_off = (prev_wm and prev_wm.clock_off) or 0,

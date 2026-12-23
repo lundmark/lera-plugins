@@ -286,6 +286,8 @@ check("an explicit empty route clears the queue", not S.war_map.queues.F)
 info({ campaign = { active = 1, dim = 16, turn = 116, town = "Raudrgard", hold_round = 0 } })
 check("a later campaign delta keeps zero and does not resurrect the drained path",
       S.war_map.hold_round == 0 and not S.war_map.queues.F)
+info({ campaign = { active = 1, dim = 16, turn = 116, town = "Raudrgard" } })
+check("a left-out hold_round still means timed rounds, not holding", S.war_map.hold_round == 0)
 check("still-marching support explains a stationary host", clock.hint(S.war_map, now)
       == "Holding -- support marching")
 
