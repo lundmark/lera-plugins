@@ -274,7 +274,7 @@ end
 local function apply_buildings(m)
   rec.building_types = {}
   for _, row in ipairs(collect_rows(m, "building_types")) do
-    local name, kind = tostring(row):match("^([^|]+)|(%a+)$")
+    local name, kind = tostring(row):match("^([^|]+)|([%w_%-]+)$")
     if name then rec.building_types[name] = kind end
   end
   rec.building_help = {}

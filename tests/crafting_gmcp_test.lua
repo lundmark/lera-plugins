@@ -582,15 +582,22 @@ assert(protocol.on_gmcp("Craft.Structures", { full = 1, page = 2, pages = 2,
   bldgs = { "Bone Forge|1" } }))
 assert(#state.get().recipes_catalogue.fantasy == 2 and #state.get().recipes_known.fantasy == 1)
 assert(#state.get().buildings == 2, "interleaved pages lost building rows")
+do
+  local bad = protocol.counters().bad_page
+  assert(protocol.on_gmcp("Craft.Structures", { page = 2, pages = 2, bldgs = {} }))
+  assert(protocol.counters().bad_page == bad + 1 and #state.get().buildings == 2)
+end
 
 state.apply("Jobs", { pending_builds = {
-  { building = "Bone Forge", tier = 1, token = "cracked", need = 400, shortfall = 27 },
+  { building = "Bone Forge", tier = 1, token = "cracked", realm = "Chaos", need = 400, shortfall = 27 },
   { building = "Soul Well", tier = 1, global = 1, need = 400, shortfall = 720 },
   { building = "Logistics Depot", tier = 1, global = 1, need = 400 },
   { building = "Grand Forge", tier = 2, token = "weathered", need = 800, shortfall = 0 },
+  { building = "Foundry", tier = 1, token = "cracked", realm = 42, shortfall = 13 },
 } })
 local funding = table.concat(jobs.lines(106), "\n")
-assert(funding:find("27 cracked tokens left", 1, true))
+assert(funding:find("27 cracked Chaos tokens left", 1, true))
+assert(funding:find("13 cracked tokens left", 1, true))
 assert(funding:find("720 tokens left across realms", 1, true))
 assert(funding:find("Base cost: 400 tokens per realm", 1, true))
 assert(funding:find("Funded, waiting to start", 1, true))
@@ -634,13 +641,14 @@ state.apply("Buildings", {
 })
 state.apply("Jobs", {
   pending_builds = { { building = "Crystal Mines", tier = 3 } },
-  builds = { { building = "Soul Well", tier = 1, due = 1100, duration = 60 } },
+  builds = { { building = "Soul Well", tier = 1, due = lera.time() + 45000, duration = 90000 } },
 })
 render(106, 55)
 local chaos_pos = select(2, button("Blight Farms"))
 local fantasy_pos = select(2, button("Crystal Mines"))
 local science_pos = select(2, button("Biolabs"))
 local global_pos = select(2, button("Soul Well"))
+assert(drawn[global_pos]:find("12h 30m", 1, true), "long build ETA clipped")
 local other_pos = select(2, button("Unknown Station"))
 local unbuilt_pos = select(2, button("Unbuilt Buildings"))
 assert(chaos_pos < fantasy_pos and fantasy_pos < science_pos and science_pos < global_pos
@@ -681,6 +689,20 @@ window.set_page("recipes")
 render(106, 55)
 assert(visible("Bone Forge (Producer)"))
 print("Building types render in Buildings, Production, and Recipes: PASS")
+
+state.reset()
+state.apply("Buildings", {
+  buildplans = { "A|Moon|||1|silver|60", "B|Moon|||1|silver|60", "C|Moon|||1|silver|60" },
+  building_types = { "A|new_type-2", "C|new_type-3" },
+})
+assert(state.get().building_types.A == "new_type-2")
+window.set_page("buildings")
+render(106, 55)
+assert(visible("Other") and visible("silver"), "missing plans from unknown realms")
+do
+  local _, headings = table.concat(drawn, "\n"):gsub("Other", "")
+  assert(headings == 2, "expected one realm and one type heading")
+end
 
 state.reset()
 protocol.reset_connection()
@@ -757,7 +779,7 @@ assert(visible("Upgrade Fleshworks to tier 2"), "locked tooltip must show the re
 
 state.apply("State", { materials = { { name = "Bone Lattice", qty = 1, realm = "Chaos" } } })
 state.apply("Recipes", { known_chaos = {
-  { id = "prod-armour", name = "Bone Coat", material = "", materials = "2x Bone Lattice",
+  { id = "prod-armour", name = "Bone Coat", material = "", materials = "2x Iron or Bone Lattice",
     building = "Flesh Atelier" },
 } })
 window.set_page("inventory")
@@ -766,6 +788,10 @@ local _, mat_y = button("Bone Lattice")
 window.on_pointer({ kind = "move", x = 0, y = mat_y, inside = true })
 render(106, 40)
 assert(visible("Produced at Fleshworks stage 2.") and visible("Used by: Bone Coat."))
+state.apply("Recipes", { known_chaos = {
+  { id = "prod-armour", name = "Bone Coat", material = "", materials = "2x Bone Lattice",
+    building = "Flesh Atelier" },
+} })
 recipes.search("")
 window.set_page("recipes")
 render(106, 40)

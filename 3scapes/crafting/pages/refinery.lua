@@ -84,7 +84,7 @@ local function allocation_buttons(realm, row, total, stage_one)
   local trim = math.min(math.max(STEP, total - 100), pct)
   local add = math.min(STEP, room, 100 - pct)
   local buttons = {}
-  if trim > 0 and room + trim >= 0 then
+  if trim > 0 then
     buttons[#buttons + 1] = { label = "-" .. trim, command = command .. "-" .. trim,
       allow_repeat = true, hover = string.format("%s: %d%% to %d%%. Frees %d percentage points "
         .. "for other materials. Freed capacity stays unused until assigned.", row.material, pct, pct - trim, trim) }
@@ -171,7 +171,8 @@ function M.lines(width)
       local suffix = legacy and ""
         or string.format("  T%d  stages 1-%d", bldg_tier, max_tier or 0)
       add(pagelib.header(width, name .. suffix))
-      local skill_id = s.refinery_skills[name]
+      -- Older servers omit unskilled buildings instead of sending an empty ID.
+      local skill_id = s.refinery_skills[name] or ""
       local skill = skill_id and s.skills[skill_id]
       local rank = skill and tonumber(skill.rank)
       draw_activity(lines, width, s.refining and s.refining[name], s.refining_clock)
@@ -189,7 +190,7 @@ function M.lines(width)
       elseif total < 100 then tcol = C.yellow end
       add(pagelib.trunc("  " .. tcol .. "allocated " .. total .. "%" .. pagelib.RESET
         .. "  " .. pagelib.meter(total, 100, 33, tcol), width))
-      if not legacy and skill_id ~= "" then
+      if not legacy and skill_id and skill_id ~= "" then
         local label = skill_id and pagelib.title(skill_id) or "Refining skill"
         local status = rank and ("R" .. rank) or "waiting for rank data"
         add(pagelib.trunc("  " .. C.dim .. label .. ": " .. status .. pagelib.RESET, width))
@@ -206,7 +207,7 @@ function M.lines(width)
         local know_rank = skill_id == "" or (rank and r.min_rank)
         local status = tier_locked and (C.bright_red .. "locked")
           or rank_locked and (C.bright_red .. "Needs R" .. r.min_rank)
-          or (not legacy and not know_rank and (C.yellow .. "Syncing"))
+          or (not legacy and skill_id and not know_rank and (C.yellow .. "Syncing"))
           or (C.bright_green .. (pct > 0 and "allocated" or "available"))
         trows[#trows + 1] = {
           "T" .. stage,
@@ -220,7 +221,7 @@ function M.lines(width)
         end
         buttons[#trows] = buttons[#trows] or {}
         buttons[#trows].hover = stage_help(name, r, tier_locked, rank_locked, skill_id,
-          not legacy and not know_rank)
+          not legacy and skill_id and not know_rank)
       end
 
       pagelib.add_table(lines, width, {
