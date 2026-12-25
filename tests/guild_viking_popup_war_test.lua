@@ -166,7 +166,7 @@ local WIDTH = 76
 -- used; the writer takes {kind, id, ...}, so the two sentinel ids are
 -- translated here. "A" is your host and "*" the objective; anything else is a
 -- numbered foe.
-local UNIT_KIND = { A = "host", ["*"] = "objective" }
+local UNIT_KIND = { A = "host", ["*"] = "objective", u = "work" }
 
 local function seed_wmap(t)
   local units = {}
@@ -346,6 +346,16 @@ reset_all()
 seed_wmap({ dim = 1, rows = { "." } })
 check("hint: holding", find_plain(war_campaign.lines(WIDTH), "Holding -- 'vcampaign move <sq>'"))
 
+S.war_map.hold_round = 1
+S.war_map.march_at = os.time() + 65
+S.war_map.units = {
+  { id = "F", kind = "ally", c = 9, r = 0, tc = 7, tr = 0, march_at = os.time() + 125 },
+}
+check("hint: committed hold displays its countdown",
+  find_plain(war_campaign.lines(WIDTH), "Holding round -- resolves in 1m"))
+check("hint: active ally displays its target and countdown",
+  find_plain(war_campaign.lines(WIDTH), "Ally F marching to H1 -- next tile in 2m"))
+
 -- =============================================================================
 -- war_campaign: upkeep + spoils lines
 -- =============================================================================
@@ -357,6 +367,9 @@ seed_wmap({
 })
 check("upkeep line", find_stripped(war_campaign.lines(WIDTH),
   "Upkeep/tile: 10 food  5 mead  2 tools  1 iron  50d"))
+S.war_map.hold_round = 0
+check("round upkeep survives a zero hold flag",
+  find_stripped(war_campaign.lines(WIDTH), "Upkeep/round: 10 food"))
 check("spoils line", find_stripped(war_campaign.lines(WIDTH),
   "Spoils if you win: 200 daler, 15 renown  (2 deeds)"))
 
@@ -441,6 +454,21 @@ check("clicking own tile sends 'vcampaign hold'", #send_calls == 1 and send_call
   send_calls[1])
 check("deselect clears the queue status line",
   not find_plain(war_campaign.lines(WIDTH), "Selected A") and not find_plain(war_campaign.lines(WIDTH), "Queued for A"))
+
+-- An ally's own tile clears only that ally's queue: the server's
+-- 'vcampaign clear' without a unit would wipe the host's path too.
+reset_all()
+seed_wmap({
+  dim = 3, town = "Jorvik", rows = { "...", "...", "..." },
+  units = { { id = "A", c = 0, r = 2, size = 10, f = "N" },
+            { id = "F", c = 1, r = 1, size = 10, f = "N", kind = "ally" } },
+})
+for _ = 1, 2 do
+  war_campaign.on_pointer({ kind = "down", x = 0, y = 0, inside = true, button = "left" }, fixed_ctx(1, 1))
+  war_campaign.on_pointer({ kind = "up", x = 0, y = 0, inside = true, button = "left" }, fixed_ctx(1, 1))
+end
+check("clicking an ally's own tile clears only its queue",
+  #send_calls == 1 and send_calls[1] == "vcampaign clear F", send_calls[1])
 
 -- =============================================================================
 -- war_campaign: queue status line prefers the SERVER-echoed queue

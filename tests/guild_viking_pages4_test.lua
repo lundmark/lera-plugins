@@ -497,6 +497,20 @@ S.war_map.march_eta = 0
 local camp_holding = joined(war_page.lines(WIDTH))
 check("war: campaign map hint is 'Holding' with no pending battle and no march ETA",
       camp_holding:find("Holding -- 'vcampaign move", 1, true) ~= nil, camp_holding)
+S.war_map.hold_round = 0
+check("war: zero hold flag still uses round upkeep",
+      strip_ansi(joined(war_page.lines(WIDTH))):find("Upkeep/round:", 1, true) ~= nil)
+S.war_map.hold_round = 1
+S.war_map.march_at = os.time() + 65
+S.war_map.units = {
+  { id = "F", kind = "ally", c = 9, r = 0, tc = 7, tr = 0, march_at = os.time() + 125 },
+}
+local timed_hold = strip_ansi(joined(war_page.lines(WIDTH)))
+check("war: committed hold countdown is visible",
+      timed_hold:find("Holding round -- resolves in 1m", 1, true) ~= nil, timed_hold)
+check("war: ally's next march step is visible",
+      timed_hold:find("Ally F marching to H1 -- next tile in 2m", 1, true) ~= nil, timed_hold)
+S.war_map.hold_round, S.war_map.march_at, S.war_map.units = nil, nil, nil
 S.war_map.march_eta = 125
 
 S.war_map.dim = 0

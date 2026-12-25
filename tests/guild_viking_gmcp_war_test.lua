@@ -261,6 +261,84 @@ check("a units-only delta keeps the header and terrain",
       S.war_map ~= nil and S.war_map.turn == 7 and S.war_map.town == "Utrecht"
       and #S.war_map.rows == 3)
 
+local now = os.time()
+info({ campaign = { active = 1, dim = 16, turn = 115, town = "Raudrgard",
+                   hold_round = 1, march_at = now + 60, march_eta = 60, battles_won = 12 },
+       campaign_units = {
+         { kind = "ally", id = "F", c = 9, r = 0, size = 50,
+           tc = 7, march_at = now + 120 },
+       },
+       campaign_queue = { { id = "F", label = "H1" } } })
+local clock = require("campaign_clock")
+check("hold round and battle tally are decoded", S.war_map.hold_round == 1
+      and S.war_map.battles_won == 12)
+check("hold countdown is absolute", clock.hint(S.war_map, now + 10)
+      == "Holding round -- resolves in 50s")
+check("ally countdown uses the zero-based target row", clock.support_lines(S.war_map, now + 10)[1]
+      == "Ally F marching to H1 -- next tile in 1m")
+info({ campaign_units = {
+  { kind = "ally", id = "F", c = 8, size = 50, tc = 7, march_at = now + 180 },
+} })
+check("a unit delta preserves both the hold and ally route", S.war_map.hold_round == 1
+      and S.war_map.queues.F[1].sq == "H1")
+info({ campaign_queue = {} })
+check("an explicit empty route clears the queue", not S.war_map.queues.F)
+info({ campaign = { active = 1, dim = 16, turn = 116, town = "Raudrgard", hold_round = 0 } })
+check("a later campaign delta keeps zero and does not resurrect the drained path",
+      S.war_map.hold_round == 0 and not S.war_map.queues.F)
+info({ campaign = { active = 1, dim = 16, turn = 116, town = "Raudrgard" } })
+check("a left-out hold_round still means timed rounds, not holding", S.war_map.hold_round == 0)
+check("still-marching support explains a stationary host", clock.hint(S.war_map, now)
+      == "Holding -- support marching")
+
+-- A server clock 300 s ahead of this client: march_at and march_eta arrive
+-- together, so the countdown follows the server and not the local clock.
+info({ campaign = { active = 1, dim = 16, turn = 117, town = "Raudrgard", hold_round = 0,
+                   march_at = os.time() + 300 + 40, march_eta = 40 } })
+check("clock skew: the countdown uses the server's clock",
+      clock.hint(S.war_map) == "On the march -- next tile in 40s", clock.hint(S.war_map))
+
+-- Once the step is due, the banner leaves the march instead of sitting on 0s.
+check("an elapsed march no longer shows a countdown",
+      clock.hint(S.war_map, os.time() + 60) == "Holding -- 'vcampaign move <sq>'",
+      clock.hint(S.war_map, os.time() + 60))
+
+-- countdown_tick repaints while a countdown runs, then stops once it hits 0.
+local repaints = 0
+ui = ui or {}
+ui.dirty = function() repaints = repaints + 1 end
+local notify = require("notify")
+S.carts = S.carts or {}
+S.war_map.clock_off = 0
+S.war_map.march_at, S.war_map.march_eta = os.time() + 30, 31
+S.war_map.units = { { id = "F", kind = "ally", march_at = os.time() - 5, tc = 1, tr = 0 } }
+notify.countdown_tick()
+check("a running march countdown repaints", repaints == 1, repaints)
+S.war_map.march_at, S.war_map.march_eta = os.time() - 5, 0
+repaints = 0
+notify.countdown_tick()
+notify.countdown_tick()
+check("an elapsed countdown stops forcing repaints", repaints == 0, repaints)
+
+local real_time = os.time
+os.time = function() return 1000 end
+info({ campaign = { active = 1, dim = 16, turn = 118, town = "Raudrgard" },
+       campaign_clock = 1300,
+       campaign_units = { { kind = "detach", id = "D", march_at = 1301 } } })
+check("support before the host marches uses server time", S.war_map.clock_off == 300)
+local unit = S.war_map.units[1]
+unit.tc, unit.tr = nil, nil
+check("missing coordinates mean A1", clock.support_lines(S.war_map)[1]
+      == "Detachment D marching to A1 -- next tile in 1s")
+os.time = function() return 1002 end
+repaints = 0
+notify.countdown_tick()
+notify.countdown_tick()
+check("a tick skipping zero removes support once", repaints == 1, repaints)
+info({ campaign_clock = 902 })
+check("a standalone clock delta corrects skew", S.war_map.clock_off == -100)
+os.time = real_time
+
 if failures > 0 then
   print("FAILURES: " .. failures)
   os.exit(1)

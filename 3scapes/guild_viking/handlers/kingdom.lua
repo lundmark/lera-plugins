@@ -614,6 +614,9 @@ local function write_campaign(parts)
   end
 
   local prev_wm = S.war_map
+  -- A server with timed rounds may leave out a zero hold_round. Once one has
+  -- been seen, a missing value means "not holding", not "no timed rounds".
+  if rec.hold_round ~= nil then S.timed_rounds = true end
   local wm = {
     active = true,
     dim = tonumber(rec.dim) or 0,
@@ -622,7 +625,13 @@ local function write_campaign(parts)
     pending = tonumber(rec.pending) or 0,
     town = tostring(rec.town or ""),
     works_budget = tonumber(rec.works_budget) or 0,
-    march_eta = tonumber(rec.march_eta) or 0,
+    march_eta = (parts.campaign == nil and prev_wm and prev_wm.march_eta)
+      or tonumber(rec.march_eta) or 0,
+    march_at = tonumber(rec.march_at),
+    hold_round = tonumber(rec.hold_round) or (S.timed_rounds and 0) or nil,
+    -- march_at is a server timestamp. When it arrives with march_eta, the two
+    -- give the server's clock, so countdowns survive client clock skew.
+    clock_off = (prev_wm and prev_wm.clock_off) or 0,
     -- Guild.Kingdom frames are DELTAS, and these four ride on their own
     -- sibling keys (campaign_terrain / campaign_units / campaign_queue). A
     -- frame carrying only a new `campaign` record -- a turn tick, a march ETA
@@ -633,12 +642,12 @@ local function write_campaign(parts)
     -- only when the frame actually carries its key.
     rows    = (prev_wm and prev_wm.rows)    or {},
     units   = (prev_wm and prev_wm.units)   or {},
-    -- queue/queues deliberately do NOT carry forward. Their contract is the
-    -- opposite of terrain's: the server stops echoing a queue once it has
-    -- drained, and the pane falls back to its local echo -- so remembering
-    -- the last one would leave a march order on screen that no longer exists.
-    -- popups/war_campaign's own tests pin this.
-    queue = {}, queues = {},
+    -- campaign.h initializes queue to an empty array, and gmcp.h's
+    -- _v_add_campaign_keys always includes it. A nonempty -> empty change
+    -- is a delta. Omission means unchanged, even while a unit is holding.
+    queues = (parts.campaign_queue == nil and prev_wm
+      and prev_wm.town == tostring(rec.town or "")
+      and (prev_wm.turn or 0) <= (tonumber(rec.turn) or 0) and prev_wm.queues) or {},
     upkeep = {
       food = tonumber(rec.upkeep_food) or 0,
       mead = tonumber(rec.upkeep_mead) or 0,
@@ -657,6 +666,16 @@ local function write_campaign(parts)
     siege = S.siege,
   }
 
+  local at, eta = tonumber(rec.march_at) or 0, tonumber(rec.march_eta) or 0
+  -- Support can march before the host. Only sample a fresh clock, never
+  -- the cached campaign record when an unrelated delta arrives.
+  local stamp = tonumber(parts.campaign_clock) or 0
+  if stamp > 0 then
+    wm.clock_off = stamp - os.time()
+  elseif parts.campaign ~= nil and at > 0 and eta > 0 then
+    wm.clock_off = (at - eta) - os.time()
+  end
+
   if parts.campaign_terrain ~= nil then
     wm.rows = {}
     for i, row in ipairs(parts.campaign_terrain) do
@@ -671,7 +690,7 @@ local function write_campaign(parts)
   -- "(waiting for map data...)" with a perfectly good grid in hand.
   if (wm.dim or 0) < 1 then wm.dim = #wm.rows end
 
-  if parts.battles_won ~= nil then wm.battles_won = tonumber(parts.battles_won) or 0 end
+  wm.battles_won = tonumber(rec.battles_won or parts.battles_won) or 0
   if parts.campaign_units ~= nil then wm.units = {} end
   for _, u in ipairs(parts.campaign_units or {}) do
     if type(u) == "table" then
@@ -685,6 +704,8 @@ local function write_campaign(parts)
         wm.units[#wm.units + 1] = {
           id = id, c = tonumber(u.c) or 0, r = tonumber(u.r) or 0,
           size = tonumber(u.size) or 0, f = tostring(u.flag or ""),
+          tc = tonumber(u.tc) or 0, tr = tonumber(u.tr) or 0,
+          march_at = tonumber(u.march_at) or 0,
           owner = tostring(u.owner or ""),
           kind = kind,
           -- Carried so the legend can read like the text board rather than
@@ -694,6 +715,13 @@ local function write_campaign(parts)
           taken = (tonumber(u.taken) or 0) ~= 0,
         }
       end
+    end
+  end
+
+  if parts.campaign_units ~= nil then
+    local now = os.time() + wm.clock_off
+    for _, u in ipairs(wm.units) do
+      u.march_left = math.max(0, u.march_at - now)
     end
   end
 

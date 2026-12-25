@@ -30,6 +30,7 @@
 -- (page_opts' auto_herd = false) and its own first line re-checks that gate,
 -- so adding this call sends nothing until a user opts in.
 local S = require("state").S
+local campaign_clock = require("campaign_clock")
 -- The five automation modules ship only in the private plugin repo; see
 -- util.optional_require. Each is nil in the public base, and every call site
 -- below branches on that.
@@ -196,6 +197,27 @@ end
 
 function M.countdown_tick()
   local dirty = false
+
+  -- Redraw only while a countdown still changes. An elapsed march_at stays
+  -- until the next server delta, but its 0 no longer needs repainting.
+  local wm = S.war_map
+  if wm then
+    local eta = (wm.march_at or 0) > 0 and campaign_clock.remaining(wm, wm.march_at)
+      or math.max(0, (wm.march_eta or 0) - 1)
+    if eta ~= (wm.march_eta or 0) then
+      wm.march_eta = eta
+      dirty = true
+    end
+    local now = campaign_clock.server_now(wm)
+    for _, u in ipairs(wm.units or {}) do
+      if u.kind == "ally" or u.kind == "detach" then
+        -- A delayed tick may skip zero. Repaint once when the line disappears.
+        local left = math.max(0, (u.march_at or 0) - now)
+        if left ~= (u.march_left or 0) then dirty = true end
+        u.march_left = left
+      end
+    end
+  end
 
   -- Carts: decrement while return_in > 1; drop entries that would land at
   -- or under 1 (a cart "arrives" without ever visibly showing 1).
