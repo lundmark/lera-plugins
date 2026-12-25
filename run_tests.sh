@@ -63,6 +63,7 @@ LUA_PATH="$lera_root/external/luajit/src/?.lua;;" \
 
 LERA_ROOT=$lera_root "$luajit" tests/session_buttons_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/input_shortcuts_test.lua
+LERA_ROOT=$lera_root "$luajit" tests/autocomplete_test.lua
 
 LERA_ROOT=$lera_root "$luajit" tests/chat_monitor_test.lua
 LERA_ROOT=$lera_root "$luajit" tests/chat_recording_test.lua

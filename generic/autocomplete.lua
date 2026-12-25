@@ -1,10 +1,11 @@
 -- Prefix completion for commands typed in this session. The profile owns the key.
-local M = { name = "autocomplete", version = "1.2" }
+local M = { name = "autocomplete", version = "1.3" }
 local menu = require("menu")
 local command = require("command")
 local command_id
 local enabled = true
 local limit = 500
+local max_bytes = 256
 local commands, recent = {}, {}
 local cycle, previous
 local serial = 0
@@ -51,9 +52,17 @@ end
 
 -- A stack is observed before splitting, and its separator is configurable.
 -- Reject the whole line if a credential verb follows a potential separator.
+-- The separator can be a letter, so unmistakable words count anywhere. An alias
+-- or client command can hold a login further in, so there every word counts.
 local function private_line(line)
-  if line == "" or #line >= 4096 or line:find("^%s") or line:find("%c") then return true end
-  for word in (";" .. line:lower()):gmatch("%p%s*(%a+)") do
+  if line == "" or #line > max_bytes or line:find("^%s") or line:find("%c") then return true end
+  local lower = ";" .. line:lower()
+  if lower:find("password", 1, true) or lower:find("passwd", 1, true)
+      or lower:find("passphrase", 1, true) then
+    return true
+  end
+  local nested = lower:find("/%a") or lower:find("%p%s*alias%f[%A]")
+  for word in lower:gmatch(nested and "%a+" or "%p%s*(%a+)") do
     if sensitive[word] then return true end
   end
   return false
@@ -87,6 +96,7 @@ end
 -- An empty prompt needs at least two observations of that exact transition.
 local function matches(prefix)
   local count, follows, result = {}, {}, {}
+  local size, first = #prefix, prefix:byte()
   for _, event in ipairs(recent) do
     local id = event.id
     count[id] = (count[id] or 0) + 1
@@ -97,8 +107,9 @@ local function matches(prefix)
   for _, entry in ipairs(commands) do
     local text = entry.text
     local hits = follows[entry.id] or 0
-    if #text > #prefix and text:sub(1, #prefix) == prefix
-        and (prefix ~= "" or hits >= 2) then
+    -- Compare the first byte before copying a prefix out of every command.
+    if #text > size and (not first or text:byte() == first)
+        and text:sub(1, size) == prefix and (first or hits >= 2) then
       result[#result + 1] = { text = text, last = entry.last,
         follows = hits >= 2 and hits or 0, count = count[entry.id] or 0 }
     end
@@ -119,7 +130,10 @@ function M.complete()
   end
   local text = input.text()
   -- input.cursor() is one-based and counts UTF-8 characters, not bytes.
-  local _, chars = text:gsub("[^\128-\191]", "")
+  local chars = #text
+  if text:find("[\128-\255]") then
+    chars = select(2, text:gsub("[^\128-\191]", ""))
+  end
   if input.cursor() ~= chars + 1 then
     cycle = nil
     return false

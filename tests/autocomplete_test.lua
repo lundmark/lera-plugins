@@ -121,7 +121,10 @@ press("loo")
 m.on_load()
 for _, value in ipairs({"/pushn set fake fake", "look;password fake",
     "who| /AutoLogin set fake fake", "inv; PASS fake", "say hi;/pushn set fake fake",
-    "/autocomplete status", "x" .. string.rep("a", 4095)}) do
+    "/autocomplete status", "lookxpassword fake", "lookxchangepassword fake fake",
+    "say my Password1 is fake", "/alias L connect bob fake", "/alias L=login bob fake",
+    "alias L connect bob fake", "look; /alias L connect bob fake",
+    string.rep("y", 257)}) do
   add(value)
   line = value:sub(1, 2)
   press(line)
@@ -129,6 +132,12 @@ end
 add("get token")
 line = "get"
 press("get token")
+for _, value in ipairs({"say we connect the pipes", "tell bob login later",
+    "/alias gs get sword", "compass", "aliases", string.rep("z", 256)}) do
+  add(value)
+  line = value:sub(1, #value - 1)
+  press(value)
+end
 configure("clear")
 line = "get"
 press("get")
